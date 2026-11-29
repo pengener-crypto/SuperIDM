@@ -7282,6 +7282,11 @@ window.clearDone = clearDone;
 
 document.addEventListener('click', () => { hideRowCtxMenu(); hideNotifPopover(); });
 window.addEventListener('scroll', () => hideRowCtxMenu(), true);
+window.addEventListener('focus', () => {
+  if (curView === 'settings' && typeof syncBrowserRulesFromBackend === 'function') {
+    syncBrowserRulesFromBackend();
+  }
+});
 
 async function promptDownloadFromBrowser(req) {
   if (!req || !req.url) return;

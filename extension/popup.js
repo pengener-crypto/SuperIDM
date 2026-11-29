@@ -6,6 +6,7 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => document.querySelectorAll(sel);
 
 const DEFAULT_EXTENSIONS = '3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 DEB DMG DOCX EXE FLAC FLV GZ ISO LZH M4A M4V MKV MOV MP3 MP4 MPG MSI OGG PDF PPTX RAR RPM TAR TORRENT WAV WMA WMV XAPK XLSX ZIP';
+const DESKTOP_APP_DOWNLOAD_URL = 'https://github.com/pengener-crypto/SuperIDM/releases/latest';
 
 // ═══════ Tab Switching ═══════
 $$('.popup-tab').forEach(tabBtn => {
@@ -20,12 +21,14 @@ $$('.popup-tab').forEach(tabBtn => {
   });
 });
 
-// ═══════ Status ═══════
+// ═══════ Status & Offline Banner ═══════
 function updateStatus(connected) {
   const badge = $('#statusBadge');
   const text = $('#statusText');
   const chip = $('#footerChip');
-  if (connected) {
+  const banner = $('#offlineBanner');
+  const isOnline = Boolean(connected);
+  if (isOnline) {
     badge.className = 'status-badge connected';
     text.textContent = 'Connected';
     if (chip) chip.textContent = 'Engine Sync Ready';
@@ -34,15 +37,45 @@ function updateStatus(connected) {
     text.textContent = 'Offline';
     if (chip) chip.textContent = 'Open SuperIDM App';
   }
+  if (banner) {
+    banner.classList.toggle('hidden', isOnline);
+  }
+}
+
+function forceRefreshConnection(onDone) {
+  const text = $('#statusText');
+  if (text) text.textContent = 'Connecting...';
+  chrome.runtime.sendMessage({ type: 'get_status', force: true }, (resp) => {
+    const ok = !chrome.runtime.lastError && Boolean(resp && resp.connected);
+    updateStatus(ok);
+    if (typeof onDone === 'function') onDone(ok);
+  });
 }
 
 const statusBadgeEl = $('#statusBadge');
 if (statusBadgeEl) {
-  statusBadgeEl.addEventListener('click', () => {
-    const text = $('#statusText');
-    if (text) text.textContent = 'Connecting...';
-    chrome.runtime.sendMessage({ type: 'get_status', force: true }, (resp) => {
-      updateStatus(Boolean(resp && resp.connected));
+  statusBadgeEl.addEventListener('click', () => forceRefreshConnection());
+}
+
+const btnDownloadDesktopApp = $('#btnDownloadDesktopApp');
+if (btnDownloadDesktopApp) {
+  btnDownloadDesktopApp.addEventListener('click', () => {
+    if (typeof chrome !== 'undefined' && chrome.tabs && typeof chrome.tabs.create === 'function') {
+      chrome.tabs.create({ url: DESKTOP_APP_DOWNLOAD_URL });
+    } else {
+      window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener,noreferrer');
+    }
+  });
+}
+
+const btnRetryConnect = $('#btnRetryConnect');
+if (btnRetryConnect) {
+  btnRetryConnect.addEventListener('click', () => {
+    btnRetryConnect.disabled = true;
+    btnRetryConnect.textContent = 'Checking...';
+    forceRefreshConnection(() => {
+      btnRetryConnect.disabled = false;
+      btnRetryConnect.textContent = 'Retry';
     });
   });
 }
@@ -163,6 +196,9 @@ if (dlBtn && urlInput) {
         setTimeout(() => { urlInput.placeholder = 'Paste URL here...'; }, 2000);
       } else {
         const errMsg = (resp && resp.error) ? resp.error : 'SuperIDM is not running';
+        if (/not running/i.test(errMsg)) {
+          updateStatus(false);
+        }
         if (chip) chip.textContent = '❌ ' + errMsg.slice(0, 34);
         const origVal = urlInput.value;
         urlInput.value = '';
@@ -287,15 +323,16 @@ function renderMedia(mediaList) {
 
 // ═══════ Init ═══════
 chrome.runtime.sendMessage({ type: 'get_status' }, (resp) => {
-  if (resp) {
-    updateStatus(resp.connected);
-    if (resp.settings) loadSettings(resp.settings);
-  } else {
+  if (chrome.runtime.lastError || !resp) {
     updateStatus(false);
+    return;
   }
+  updateStatus(resp.connected);
+  if (resp.settings) loadSettings(resp.settings);
 });
 
 chrome.runtime.sendMessage({ type: 'get_tab_media' }, (resp) => {
+  if (chrome.runtime.lastError) return;
   if (resp && resp.media) renderMedia(resp.media);
 });
 

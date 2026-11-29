@@ -19,6 +19,24 @@
     </div>
   </header>
 
+  <!-- Offline Desktop App Banner (visible only when Desktop App is Offline) -->
+  <section id="offlineBanner" class="offline-banner hidden" role="status" aria-live="polite">
+    <div class="offline-banner-top">
+      <span class="offline-banner-icon" aria-hidden="true">⚡</span>
+      <div class="offline-banner-copy">
+        <div class="offline-banner-title">SuperIDM Desktop App Required</div>
+        <div class="offline-banner-desc">Start SuperIDM or install it on Windows for multi-connection &amp; 4K video downloads.</div>
+      </div>
+    </div>
+    <div class="offline-banner-actions">
+      <button type="button" id="btnDownloadDesktopApp" class="offline-btn-primary">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+        <span>Get Desktop App</span>
+      </button>
+      <button type="button" id="btnRetryConnect" class="offline-btn-secondary">Retry</button>
+    </div>
+  </section>
+
   <!-- Navigation Tabs -->
   <nav class="popup-tabs">
     <button class="popup-tab active" id="tabBtnQuick" data-target="tabQuick">

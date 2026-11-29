@@ -818,4 +818,83 @@ mod tests {
         assert_eq!(mgr.read().browser_file_extensions, "MKV ZIP");
         assert_eq!(mgr.read().browser_excluded_domains, "bank.com");
     }
+
+    #[tokio::test]
+    async fn test_pair_allows_firefox_moz_extension_origin() {
+        let mgr = dummy_manager();
+        let secret = "sidm_test_secret_token_123456";
+        let raw = "POST /api/pair HTTP/1.1\r\nHost: 127.0.0.1:6801\r\nOrigin: moz-extension://12345678-1234-1234-1234-123456789abc\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+        let resp = handle_http_request(raw, &mgr, secret, dummy_peer()).await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "Expected 200 OK for Firefox origin, got: {}", resp);
+        assert!(resp.contains("Access-Control-Allow-Origin: moz-extension://12345678-1234-1234-1234-123456789abc"));
+        let body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+        let json: serde_json::Value = serde_json::from_str(body).expect("valid json");
+        assert_eq!(json["token"], secret);
+    }
+
+    #[tokio::test]
+    async fn test_api_download_end_to_end_headers_cookies_and_sanitization() {
+        let mgr = dummy_manager();
+        let secret = "sidm_test_secret_token_123456";
+
+        // 1. Unauthorized POST /api/download -> 401
+        let unauth_body = r#"{"url":"https://cdn.example.com/archive.zip"}"#;
+        let unauth_req = format!(
+            "POST /api/download HTTP/1.1\r\nHost: 127.0.0.1:6801\r\nOrigin: chrome-extension://hacedobdgfgjhfoldlhiaddmlndkofdo\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            unauth_body.len(), unauth_body
+        );
+        let unauth_resp = handle_http_request(&unauth_req, &mgr, secret, dummy_peer()).await;
+        assert!(unauth_resp.starts_with("HTTP/1.1 401 Unauthorized"), "Expected 401, got: {}", unauth_resp);
+        assert!(mgr.read().pending_rpc_downloads.is_empty());
+
+        // 2. Authenticated POST /api/download with headers, cookies, format, and traversal filename
+        let payload = serde_json::json!({
+            "url": "https://cdn.example.com/videos/demo.mp4",
+            "filename": "../../escape/demo_video.mp4",
+            "format": "bestvideo+bestaudio/best",
+            "headers": {
+                "Referer": "https://www.example.com/watch?v=1",
+                "Origin": "https://www.example.com",
+                "X-Injected": "bad\r\nX-Evil: 1"
+            },
+            "cookies": "session=abc123; theme=dark"
+        }).to_string();
+        let req = format!(
+            "POST /api/download HTTP/1.1\r\nHost: 127.0.0.1:6801\r\nOrigin: chrome-extension://hacedobdgfgjhfoldlhiaddmlndkofdo\r\nAuthorization: Bearer {}\r\nX-SuperIDM-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            secret, secret, payload.len(), payload
+        );
+        let resp = handle_http_request(&req, &mgr, secret, dummy_peer()).await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "Expected 200 OK, got: {}", resp);
+        let body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+        let json: serde_json::Value = serde_json::from_str(body).expect("valid json");
+        assert_eq!(json["result"]["status"], "ok");
+
+        {
+            let m = mgr.read();
+            assert_eq!(m.pending_rpc_downloads.len(), 1);
+            let item = &m.pending_rpc_downloads[0];
+            assert_eq!(item.url, "https://cdn.example.com/videos/demo.mp4");
+            let fname = item.filename.as_deref().unwrap_or("");
+            assert!(!fname.contains("..") && !fname.contains('/') && !fname.contains('\\'), "Unsafe filename: {}", fname);
+            assert!(fname.ends_with("demo_video.mp4"), "Unexpected filename: {}", fname);
+            assert_eq!(item.format.as_deref(), Some("bestvideo+bestaudio/best"));
+            let hdrs = item.headers.as_ref().expect("headers preserved");
+            assert_eq!(hdrs.get("Referer").map(String::as_str), Some("https://www.example.com/watch?v=1"));
+            assert_eq!(hdrs.get("Origin").map(String::as_str), Some("https://www.example.com"));
+            assert_eq!(hdrs.get("Cookie").map(String::as_str), Some("session=abc123; theme=dark"));
+            assert!(!hdrs.contains_key("X-Injected"), "CRLF-injected header must be dropped");
+        }
+
+        // 3. Reject unsupported scheme (ftp://)
+        let ftp_payload = r#"{"url":"ftp://files.example.com/test.iso"}"#;
+        let ftp_req = format!(
+            "POST /api/download HTTP/1.1\r\nHost: 127.0.0.1:6801\r\nX-SuperIDM-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            secret, ftp_payload.len(), ftp_payload
+        );
+        let ftp_resp = handle_http_request(&ftp_req, &mgr, secret, dummy_peer()).await;
+        let ftp_body = ftp_resp.split("\r\n\r\n").nth(1).unwrap_or("");
+        let ftp_json: serde_json::Value = serde_json::from_str(ftp_body).expect("valid json");
+        assert_eq!(ftp_json["result"]["status"], "error");
+        assert_eq!(mgr.read().pending_rpc_downloads.len(), 1);
+    }
 }

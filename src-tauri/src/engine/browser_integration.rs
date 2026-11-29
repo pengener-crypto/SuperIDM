@@ -33,8 +33,17 @@ pub fn extract_and_sync_extension(rpc_token: &str) -> Result<PathBuf, String> {
 
     std::fs::create_dir_all(&icons_dir).map_err(|e| e.to_string())?;
 
-    // Write text files
-    std::fs::write(ext_dir.join("manifest.json"), EXT_MANIFEST).map_err(|e| e.to_string())?;
+    // Write text files (strip Firefox-only gecko block for Chromium unpacked sideloading)
+    let chromium_manifest = serde_json::from_str::<serde_json::Value>(EXT_MANIFEST)
+        .ok()
+        .and_then(|mut val| {
+            if let Some(obj) = val.as_object_mut() {
+                obj.remove("browser_specific_settings");
+            }
+            serde_json::to_string_pretty(&val).ok()
+        })
+        .unwrap_or_else(|| EXT_MANIFEST.to_string());
+    std::fs::write(ext_dir.join("manifest.json"), chromium_manifest).map_err(|e| e.to_string())?;
     std::fs::write(ext_dir.join("background.js"), EXT_BACKGROUND).map_err(|e| e.to_string())?;
     std::fs::write(ext_dir.join("content.js"), EXT_CONTENT).map_err(|e| e.to_string())?;
     std::fs::write(ext_dir.join("overlay.css"), EXT_OVERLAY_CSS).map_err(|e| e.to_string())?;

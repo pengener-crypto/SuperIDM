@@ -66,7 +66,7 @@ def main():
         target = os.path.join(BASE_DIR, zip_name)
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
             for full, rel in iter_package_files(is_store):
-                if rel == "manifest.json" and is_store:
+                if rel == "manifest.json":
                     z.writestr("manifest.json", chromium_manifest_str)
                 else:
                     z.write(full, rel)
@@ -76,7 +76,11 @@ def main():
 
     if os.path.isdir(UNPACKED_COPY):
         for name in CODE_FILES:
-            shutil.copy2(os.path.join(SRC_EXT, name), os.path.join(UNPACKED_COPY, name))
+            if name == "manifest.json":
+                with open(os.path.join(UNPACKED_COPY, "manifest.json"), "w", encoding="utf-8") as mf:
+                    mf.write(chromium_manifest_str)
+            else:
+                shutil.copy2(os.path.join(SRC_EXT, name), os.path.join(UNPACKED_COPY, name))
         print(f"Refreshed unpacked extension copy: {UNPACKED_COPY} (rpc_token.json left untouched)")
 
 

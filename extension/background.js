@@ -260,12 +260,19 @@ async function syncDesktopBrowserRules(force = false) {
   const now = Date.now();
   if (!force && (now - lastRulesSyncAt) < 4000) return;
   lastRulesSyncAt = now;
+  const fetchRules = () => fetchWithTimeout(RPC_HTTP_URL + '/api/rules', {
+    method: 'GET',
+    cache: 'no-store',
+    headers: { 'X-SuperIDM-Token': rpcToken }
+  }, 2000);
   try {
-    const res = await fetchWithTimeout(RPC_HTTP_URL + '/api/rules', {
-      method: 'GET',
-      cache: 'no-store',
-      headers: { 'X-SuperIDM-Token': rpcToken }
-    }, 2000);
+    let res = await fetchRules();
+    if (res.status === 401) {
+      paired = false;
+      if (await pairWithApp()) {
+        res = await fetchRules();
+      }
+    }
     if (!res.ok) return;
     const json = await res.json();
     const remoteTs = Number(json && json.updated_at ? json.updated_at : 0);
@@ -321,10 +328,12 @@ async function pairWithApp() {
       const json = await res.json();
       if (json && typeof json.token === 'string' && json.token) {
         if (json.token !== rpcToken) {
+          const hadPreviousToken = Boolean(rpcToken);
           rpcToken = json.token;
           await chrome.storage.local.set({ superidm_rpc_token: rpcToken });
-          // Re-authenticate any open WebSocket with the fresh token
-          if (ws) { try { ws.close(); } catch (e) {} }
+          // Only bounce an already-authenticated WebSocket on token rotation;
+          // during initial pairing socket.onopen is waiting on us to send the handshake.
+          if (hadPreviousToken && ws) { try { ws.close(); } catch (e) {} }
         }
         paired = true;
         return true;
@@ -552,7 +561,7 @@ async function sendToSuperIDMInternal(url, filename, format, headers, cookies, c
   // immediately, even when the app rejected the request, so downloads silently vanished.)
   const postDownload = async () => {
     payload.params.token = rpcToken;
-    return fetch(`${RPC_HTTP_URL}/api/download`, {
+    return fetchWithTimeout(`${RPC_HTTP_URL}/api/download`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -560,7 +569,7 @@ async function sendToSuperIDMInternal(url, filename, format, headers, cookies, c
         'X-SuperIDM-Token': rpcToken
       },
       body: JSON.stringify(payload.params)
-    });
+    }, 5000);
   };
 
   try {
