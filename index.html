@@ -5941,17 +5941,12 @@ async function refreshEngineStatusUI() {
     if (info) {
       lastEngineStatus = info;
       const isAr = (curLang === 'ar');
-      const ytVer = info.ytdlp_version
-        ? `yt-dlp ${info.ytdlp_version}`
-        : (isAr ? 'yt-dlp غير مثبت' : 'yt-dlp missing');
-      const ff = info.ffmpeg_ok
-        ? (isAr ? 'FFmpeg جاهز' : 'FFmpeg OK')
-        : (isAr ? 'FFmpeg غير مثبت' : 'FFmpeg missing');
-      const jsName = info.js_runtime ? info.js_runtime.split(':')[0] : 'JS';
-      const js = info.js_ok
-        ? (isAr ? `${jsName} جاهز` : `${jsName} OK`)
-        : (isAr ? 'JS غير مثبت' : 'JS missing');
-      stat.textContent = `${ytVer} • ${ff} • ${js}`;
+      const verDate = info.ytdlp_version ? String(info.ytdlp_version).trim() : '';
+      const statusWord = info.ready
+        ? (isAr ? 'نشط' : 'Active')
+        : (isAr ? 'يحتاج تحديث' : 'Needs Update');
+      stat.dir = isAr ? 'rtl' : 'ltr';
+      stat.textContent = verDate ? `${statusWord} • ${verDate}` : statusWord;
     }
   } catch (e) {}
 }
@@ -6180,13 +6175,17 @@ async function updateExtractorCore() {
   try {
     if (hasTauriIPC()) {
       const res = await tauriCall('update_extractor_core');
-      if (stat) stat.textContent = res || t.extractorReady;
-      showT('success', t.extractorCardTitle, res || t.extractorUpdated);
       addLog('success', `[EXTRACTOR CORE] ${res}`);
       await refreshEngineStatusUI();
+      const verDate = (lastEngineStatus && lastEngineStatus.ytdlp_version) ? lastEngineStatus.ytdlp_version : '';
+      const isAr = (curLang === 'ar');
+      const cleanMsg = verDate
+        ? (isAr ? `المحرك نشط ومحدّث (${verDate})` : `Core Active & Up to Date (${verDate})`)
+        : t.extractorUpdated;
+      showT('success', t.extractorCardTitle, cleanMsg);
     } else {
       setTimeout(() => {
-        if (stat) stat.textContent = 'v2026.10.26 (Latest)';
+        if (stat) stat.textContent = curLang === 'ar' ? 'نشط • 2026.11.23' : 'Active • 2026.11.23';
         showT('success', t.extractorCardTitle, t.extractorUpdated);
       }, 1000);
     }
