@@ -312,6 +312,10 @@ html[dir="rtl"] #notifDot {
   right: auto !important;
   left: 6px !important;
 }
+html[dir="rtl"] #notifPopover {
+  right: auto !important;
+  left: 0 !important;
+}
 html[dir="rtl"] #toastBox {
   right: auto !important;
   left: 1.5rem !important;
@@ -425,7 +429,16 @@ html[dir="rtl"] .flex.items-baseline {
         <button onclick="toggleLang()" class="hdr-icon-btn font-bold text-[12px]" id="langBtn" title="تبديل اللغة / Switch Language" data-act="lang-tog" style="font-family:'JetBrains Mono',sans-serif">عربي</button>
         <button onclick="openExtModal()" class="hdr-icon-btn text-primary hover:text-primary-container" title="إضافة المتصفح / Browser Extension" id="hdrExtBtn"><span class="material-symbols-outlined text-[19px]">extension</span></button>
         <button onclick="toggleTheme()" class="hdr-icon-btn" id="themeBtn" title="Dark / Light Mode" data-act="theme-tog"><span class="material-symbols-outlined text-[19px]" id="themeIco">dark_mode</span></button>
-        <button onclick="showNotifications()" class="hdr-icon-btn" title="Notifications" id="notifBtn" data-act="notif-tog"><span class="material-symbols-outlined text-[19px]">notifications</span><span id="notifDot" class="hidden"></span></button>
+        <div class="relative" id="notifWrap">
+          <button onclick="showNotifications(event)" class="hdr-icon-btn" title="Notifications" id="notifBtn" data-act="notif-tog"><span class="material-symbols-outlined text-[19px]">notifications</span><span id="notifDot" class="hidden"></span></button>
+          <div id="notifPopover" class="hidden absolute right-0 top-11 w-80 max-h-96 glass-panel border border-outline-variant/80 rounded-xl shadow-2xl overflow-hidden flex-col z-[110]" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between px-3.5 py-2.5 border-b border-outline-variant/60 bg-surface-container-low">
+              <span id="notifPopTitle" class="text-[12.5px] font-bold text-on-surface" style="font-family:Inter">Notifications</span>
+              <button type="button" id="notifPopClearBtn" onclick="clearNotifications()" class="text-[11px] text-primary hover:underline font-medium">Clear</button>
+            </div>
+            <div id="notifPopList" class="overflow-y-auto max-h-72 divide-y divide-outline-variant/40 custom-scrollbar"></div>
+          </div>
+        </div>
         <button onclick="pauseAll()" class="hdr-icon-btn" title="Pause all (Ctrl+P)" id="btnPauseAll" data-act="pause-all"><span class="material-symbols-outlined text-[19px]">pause</span></button>
         <button onclick="resumeAll()" class="hdr-icon-btn" title="Resume all (Ctrl+R)" id="btnResumeAll" data-act="resume-all"><span class="material-symbols-outlined text-[19px]">play_arrow</span></button>
       </div>
@@ -658,40 +671,6 @@ html[dir="rtl"] .flex.items-baseline {
           </span>
         </div>
 
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-          <button onclick="installBrowserExt('chrome')" class="p-3 bg-surface-container-low hover:bg-surface-container-high border border-outline-variant rounded flex items-center gap-3 transition-all active:scale-95 text-left">
-            <div class="w-8 h-8 rounded bg-primary/10 flex items-center justify-center border border-primary/20 text-primary font-bold">G</div>
-            <div>
-              <div class="text-[13px] font-semibold text-on-surface" style="font-family:Inter">Google Chrome</div>
-              <div id="stBtnChrome" class="text-[11px] text-primary" style="font-family:Inter">1-Click Integrate &rarr;</div>
-            </div>
-          </button>
-
-          <button onclick="installBrowserExt('edge')" class="p-3 bg-surface-container-low hover:bg-surface-container-high border border-outline-variant rounded flex items-center gap-3 transition-all active:scale-95 text-left">
-            <div class="w-8 h-8 rounded bg-primary/10 flex items-center justify-center border border-primary/20 text-primary font-bold">E</div>
-            <div>
-              <div class="text-[13px] font-semibold text-on-surface" style="font-family:Inter">Microsoft Edge</div>
-              <div id="stBtnEdge" class="text-[11px] text-primary" style="font-family:Inter">1-Click Integrate &rarr;</div>
-            </div>
-          </button>
-
-          <button onclick="installBrowserExt('firefox')" class="p-3 bg-surface-container-low hover:bg-surface-container-high border border-outline-variant rounded flex items-center gap-3 transition-all active:scale-95 text-left">
-            <div class="w-8 h-8 rounded bg-primary/10 flex items-center justify-center border border-primary/20 text-primary font-bold">F</div>
-            <div>
-              <div class="text-[13px] font-semibold text-on-surface" style="font-family:Inter">Mozilla Firefox</div>
-              <div id="stBtnFirefox" class="text-[11px] text-primary" style="font-family:Inter">1-Click Integrate &rarr;</div>
-            </div>
-          </button>
-
-          <button onclick="installBrowserExt('brave')" class="p-3 bg-surface-container-low hover:bg-surface-container-high border border-outline-variant rounded flex items-center gap-3 transition-all active:scale-95 text-left">
-            <div class="w-8 h-8 rounded bg-primary/10 flex items-center justify-center border border-primary/20 text-primary font-bold">B</div>
-            <div>
-              <div class="text-[13px] font-semibold text-on-surface" style="font-family:Inter">Brave Browser</div>
-              <div id="stBtnBrave" class="text-[11px] text-primary" style="font-family:Inter">1-Click Integrate &rarr;</div>
-            </div>
-          </button>
-        </div>
-
         <!-- Direct Store Links Cards in Settings (Chrome, Edge & Firefox) -->
         <div class="mb-4 grid grid-cols-1 md:grid-cols-3 gap-3">
           <!-- Chrome Store -->
@@ -701,7 +680,7 @@ html[dir="rtl"] .flex.items-baseline {
                 <span class="w-5 h-5 rounded bg-primary/20 text-primary flex items-center justify-center font-bold text-[11px] flex-shrink-0">G</span>
                 <span class="text-[12px] font-semibold text-on-surface truncate" id="stChromeDirectLbl">متجر Google Chrome الرسمي:</span>
               </div>
-              <span class="text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded font-mono flex-shrink-0">Chrome &bull; Brave</span>
+              <span class="text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded font-mono flex-shrink-0">Chrome &bull; Brave &bull; Opera</span>
             </div>
             <div class="flex items-center gap-1.5 bg-surface-container-lowest border border-outline-variant rounded p-1.5 focus-within:border-primary overflow-hidden">
               <span class="material-symbols-outlined text-primary text-[15px] ml-1 flex-shrink-0">link</span>
@@ -1727,6 +1706,7 @@ function bindTauriEvents() {
           }
         }
         showT('error', curLang === 'ar' ? 'فشل التنزيل' : 'Download Failed', msg);
+        pushNotification('error', curLang === 'ar' ? 'فشل التنزيل' : 'Download Failed', dl ? `${dl.filename || dl.name}: ${msg}` : msg);
       });
 
       listenFn('archive_extracted', (event) => {
@@ -1737,11 +1717,9 @@ function bindTauriEvents() {
         const cnt = Number(p.files_count || 0);
         const dir = p.extracted_dir || '';
         addLog('success', `[AUTO-EXTRACT] Extracted ${fname} (${cnt} file(s)) -> ${dir}`);
-        showT(
-          'success',
-          isAr ? 'تم فك الضغط تلقائياً' : 'Archive Extracted',
-          isAr ? `${fname} — تم استخراج ${cnt} ملف في ${dir}` : `${fname} — extracted ${cnt} file(s) to ${dir}`
-        );
+        const msg = isAr ? `${fname} — تم استخراج ${cnt} ملف في ${dir}` : `${fname} — extracted ${cnt} file(s) to ${dir}`;
+        showT('success', isAr ? 'تم فك الضغط تلقائياً' : 'Archive Extracted', msg);
+        pushNotification('success', isAr ? 'تم فك الضغط تلقائياً' : 'Archive Extracted', msg);
       });
 
       listenFn('engine_notice', (event) => {
@@ -1768,11 +1746,9 @@ function bindTauriEvents() {
         const msg = (p && p.message) ? String(p.message) : 'Video extractor core updated';
         addLog('success', `[ENGINE AUTO-UPDATE] ${msg}`);
         refreshEngineStatusUI();
-        showT(
-          'success',
-          curLang === 'ar' ? 'تم تحديث محرك الفيديو' : 'Video Engine Updated',
-          msg
-        );
+        const title = curLang === 'ar' ? 'تم تحديث محرك الفيديو' : 'Video Engine Updated';
+        showT('success', title, msg);
+        pushNotification('success', title, msg);
       });
 
       listenFn('app_update_progress', (event) => {
@@ -4302,11 +4278,7 @@ function updBdg() {
   const bQ = document.getElementById('bdg-q');
   if (bQ) bQ.textContent = qCount || '';
 
-  const nd = document.getElementById('notifDot');
-  if (nd) {
-    if (compCount > 0) nd.classList.remove('hidden');
-    else nd.classList.add('hidden');
-  }
+  updNotifDot();
 }
 
 // ════════ ROUTING & TABS ════════
@@ -4804,21 +4776,105 @@ function showT(type, title, msg) {
   }, 4000);
 }
 
-function showCompT(dl) {
-  const isAr = curLang === 'ar';
-  showT('success', isAr ? 'اكتمل التحميل' : 'Download Finished', `${dl.filename || dl.name} (${fmtSz(dl.total_bytes)})`);
-  if (hasTauriIPC()) {
-    const title = isAr ? 'SuperIDM — اكتمل التحميل' : 'SuperIDM — Download Complete';
-    const body = `${dl.filename || dl.name} (${fmtSz(dl.total_bytes)})`;
-    tauriCall('notify_download_complete', { title, body }).catch(() => {});
+// ════════ NOTIFICATION CENTER & UNREAD DOT ════════
+let notifItems = [];
+let unreadNotifCount = 0;
+
+function updNotifDot() {
+  const nd = document.getElementById('notifDot');
+  if (!nd) return;
+  if (unreadNotifCount > 0) nd.classList.remove('hidden');
+  else nd.classList.add('hidden');
+}
+
+function pushNotification(type, title, msg) {
+  const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  notifItems.unshift({ type: type || 'info', title: String(title || ''), msg: String(msg || ''), ts });
+  if (notifItems.length > 30) notifItems.pop();
+  const pop = document.getElementById('notifPopover');
+  const isOpen = pop && !pop.classList.contains('hidden');
+  if (!isOpen) {
+    unreadNotifCount++;
+  }
+  updNotifDot();
+  if (isOpen) renderNotifPopover();
+}
+
+function renderNotifPopover() {
+  const isAr = (curLang === 'ar');
+  const titleEl = document.getElementById('notifPopTitle');
+  const clrBtn = document.getElementById('notifPopClearBtn');
+  const listEl = document.getElementById('notifPopList');
+  if (titleEl) titleEl.textContent = isAr ? 'الإشعارات' : 'Notifications';
+  if (clrBtn) {
+    clrBtn.textContent = isAr ? 'مسح الكل' : 'Clear All';
+    clrBtn.classList.toggle('hidden', notifItems.length === 0);
+  }
+  if (!listEl) return;
+  if (notifItems.length === 0) {
+    listEl.innerHTML = `<div class="py-8 px-4 text-center text-[12px] text-on-surface-variant/70 flex flex-col items-center gap-2"><span class="material-symbols-outlined text-[28px] opacity-40">notifications_off</span><span>${isAr ? 'لا توجد إشعارات جديدة' : 'No new notifications'}</span></div>`;
+    return;
+  }
+  const icons = { success: 'check_circle', error: 'error', warn: 'warning', info: 'info' };
+  const colors = { success: 'text-emerald-400', error: 'text-red-400', warn: 'text-amber-400', info: 'text-primary' };
+  listEl.innerHTML = notifItems.map(n => `
+    <div class="px-3.5 py-2.5 flex items-start gap-2.5 hover:bg-surface-container-high/50 transition-colors">
+      <span class="material-symbols-outlined text-[18px] mt-0.5 flex-shrink-0 ${colors[n.type] || 'text-primary'}">${icons[n.type] || 'info'}</span>
+      <div class="flex-1 min-w-0">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[12px] font-semibold text-on-surface truncate">${escapeHtml(n.title)}</span>
+          <span class="text-[10px] text-on-surface-variant/60 font-mono flex-shrink-0">${escapeHtml(n.ts)}</span>
+        </div>
+        <div class="text-[11px] text-on-surface-variant truncate mt-0.5 font-mono" title="${escapeHtml(n.msg)}">${escapeHtml(n.msg)}</div>
+      </div>
+    </div>
+  `).join('');
+}
+
+function hideNotifPopover() {
+  const pop = document.getElementById('notifPopover');
+  if (pop) {
+    pop.classList.add('hidden');
+    pop.classList.remove('flex');
   }
 }
 
-function showNotifications() {
+function clearNotifications() {
+  notifItems = [];
+  unreadNotifCount = 0;
+  updNotifDot();
+  renderNotifPopover();
+}
+window.clearNotifications = clearNotifications;
+
+function showCompT(dl) {
   const isAr = curLang === 'ar';
-  const comp = dls.filter(d => d.status === 'complete').length;
-  const act = dls.filter(d => d.status === 'downloading').length;
-  showT('info', isAr ? 'حالة التنزيلات' : 'Download Status', isAr ? `${act} تنزيلات نشطة، ${comp} مكتملة` : `${act} active download(s), ${comp} completed`);
+  const title = isAr ? 'اكتمل التحميل' : 'Download Finished';
+  const body = `${dl.filename || dl.name} (${fmtSz(dl.total_bytes)})`;
+  showT('success', title, body);
+  pushNotification('success', title, body);
+  if (hasTauriIPC()) {
+    tauriCall('notify_download_complete', {
+      title: isAr ? 'SuperIDM — اكتمل التحميل' : 'SuperIDM — Download Complete',
+      body
+    }).catch(() => {});
+  }
+}
+
+function showNotifications(ev) {
+  if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  const pop = document.getElementById('notifPopover');
+  if (!pop) return;
+  const wasHidden = pop.classList.contains('hidden');
+  if (wasHidden) {
+    unreadNotifCount = 0;
+    updNotifDot();
+    renderNotifPopover();
+    pop.classList.remove('hidden');
+    pop.classList.add('flex');
+  } else {
+    hideNotifPopover();
+  }
 }
 
 // ════════ AUDIO COMPLETION CHIME (WEB AUDIO API) ════════
@@ -6119,9 +6175,17 @@ async function checkAppUpdate(manual = false) {
   try {
     const info = await tauriCall('check_app_update');
     if (info && info.update_available) {
+      const wasNew = !pendingAppUpdate || pendingAppUpdate.latest_version !== info.latest_version;
       pendingAppUpdate = info;
       addLog('info', `[UPDATE] New version v${info.latest_version} available (${info.install_channel || 'desktop'})!`);
       renderAppUpdateBanner();
+      if (wasNew) {
+        pushNotification(
+          'info',
+          isAr ? `تحديث جديد متاح (v${info.latest_version})` : `Update Available (v${info.latest_version})`,
+          `v${info.current_version} → v${info.latest_version}`
+        );
+      }
       if (manual) {
         showT(
           'info',
@@ -6498,6 +6562,11 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
+    const notifPop = document.getElementById('notifPopover');
+    if (notifPop && !notifPop.classList.contains('hidden')) {
+      hideNotifPopover();
+      return;
+    }
     const ctx = document.getElementById('rowCtxMenu');
     if (ctx && !ctx.classList.contains('hidden')) {
       hideRowCtxMenu();
@@ -7211,7 +7280,7 @@ window.pauseAll = pauseAll;
 window.resumeAll = resumeAll;
 window.clearDone = clearDone;
 
-document.addEventListener('click', () => hideRowCtxMenu());
+document.addEventListener('click', () => { hideRowCtxMenu(); hideNotifPopover(); });
 window.addEventListener('scroll', () => hideRowCtxMenu(), true);
 
 async function promptDownloadFromBrowser(req) {
