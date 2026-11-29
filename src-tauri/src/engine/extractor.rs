@@ -59,6 +59,100 @@ fn run_quiet(exe: &std::path::Path, args: &[&str]) -> Option<std::process::Outpu
     cmd.output().ok()
 }
 
+/// Compare two dot-separated numeric version strings (e.g. "2026.11.23" vs "2026.11.9",
+/// "2026.11.23.1" vs "2026.11.23", or "v2.7.10" vs "2.7.9").
+/// Pre-release suffixes (e.g. "2.8.0-beta") sort strictly lower than the corresponding release ("2.8.0").
+pub fn compare_dot_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parse(raw: &str) -> (Vec<u64>, bool) {
+        let s = raw.trim().trim_start_matches(['v', 'V']);
+        let (core, has_prerelease) = match s.split_once('-') {
+            Some((c, pre)) if !pre.is_empty() => (c, true),
+            _ => (s, false),
+        };
+        let nums: Vec<u64> = core
+            .split('.')
+            .map(|seg| {
+                let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse::<u64>().unwrap_or(0)
+            })
+            .collect();
+        (nums, has_prerelease)
+    }
+
+    let (na, pre_a) = parse(a);
+    let (nb, pre_b) = parse(b);
+    let max_len = na.len().max(nb.len());
+    for i in 0..max_len {
+        let va = *na.get(i).unwrap_or(&0);
+        let vb = *nb.get(i).unwrap_or(&0);
+        if va != vb {
+            return va.cmp(&vb);
+        }
+    }
+    // Same numeric core: stable (false) > prerelease (true)
+    match (pre_a, pre_b) {
+        (false, true) => std::cmp::Ordering::Greater,
+        (true, false) => std::cmp::Ordering::Less,
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
+/// Atomically replace an executable on Windows/Unix even if the existing `.exe` is currently running.
+/// Windows prevents deleting a running executable, but allows renaming it out of the way.
+pub fn replace_binary_safely(tmp: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    // Best-effort sweep of stale `.old.*.exe` files from previous live updates
+    if let Some(parent) = dest.parent() {
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                if name.contains(".old.") && name.ends_with(".exe") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
+    if !dest.exists() {
+        return std::fs::rename(tmp, dest)
+            .map_err(|e| format!("Failed activating binary {:?}: {}", dest, e));
+    }
+
+    // Move existing file aside (works even while running on Windows), then promote tmp
+    let stem = dest
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("bin");
+    let tag = &uuid::Uuid::new_v4().to_string()[..8];
+    let backup = dest.with_file_name(format!("{}.old.{}.exe", stem, tag));
+
+    if let Err(rename_old_err) = std::fs::rename(dest, &backup) {
+        // Fallback: try direct remove if rename failed
+        if std::fs::remove_file(dest).is_err() {
+            let _ = std::fs::remove_file(tmp);
+            return Err(format!(
+                "Existing binary is currently in use ({}). Retry once active video downloads finish.",
+                rename_old_err
+            ));
+        }
+    }
+
+    match std::fs::rename(tmp, dest) {
+        Ok(()) => {
+            // Best-effort cleanup of old copy (if still running, it will be swept next time)
+            let _ = std::fs::remove_file(&backup);
+            Ok(())
+        }
+        Err(e) => {
+            // Roll back so user is never left without a working binary
+            if backup.exists() {
+                let _ = std::fs::rename(&backup, dest);
+            }
+            let _ = std::fs::remove_file(tmp);
+            Err(format!("Failed committing updated binary: {}", e))
+        }
+    }
+}
+
 impl MediaExtractor {
     /// Probe every media engine component by actually executing it.
     /// Blocking: call from `spawn_blocking`.
@@ -191,7 +285,10 @@ impl MediaExtractor {
             .filter(|o| o.status.success())
             .and_then(|o| String::from_utf8(o.stdout).ok())
             .map(|s| s.trim().to_string())
-            .filter(|v| v.len() >= 10 && v.as_str() >= "2026.10.01");
+            .filter(|v| {
+                v.len() >= 8
+                    && compare_dot_versions(v, "2026.10.01") != std::cmp::Ordering::Less
+            });
 
         cache.lock().insert(pb, (len, mtime, ver_opt.clone()));
         ver_opt
@@ -349,10 +446,11 @@ impl MediaExtractor {
             Self::fetch_component(client, &urls, &tmp_bin, 15_000_000)
                 .await
                 .map_err(|e| format!("Failed to download video extractor core: {}", e))?;
-            let _ = tokio::fs::remove_file(&local_bin).await;
-            tokio::fs::rename(&tmp_bin, &local_bin)
-                .await
-                .map_err(|e| format!("Failed activating extractor: {}", e))?;
+            if Self::verify_ytdlp_binary(&tmp_bin).is_none() {
+                let _ = tokio::fs::remove_file(&tmp_bin).await;
+                return Err("Downloaded video extractor failed binary verification".to_string());
+            }
+            replace_binary_safely(&tmp_bin, &local_bin)?;
 
             return Ok(local_bin);
         }
@@ -362,8 +460,10 @@ impl MediaExtractor {
 
     /// Force-update or verify the latest standalone yt-dlp binary in `%LOCALAPPDATA%/SuperIDM/bin/yt-dlp.exe`.
     ///
-    /// Fast-paths in < 1 second when the installed/bundled binary already matches the latest
-    /// GitHub release tag, avoiding unnecessary 22 MB re-downloads or `yt-dlp -U` hangs.
+    /// Fast-paths in < 1 second when the installed/bundled binary already matches or exceeds the latest
+    /// GitHub release tag. Validates the downloaded binary BEFORE replacing the active copy, supports
+    /// live replacement on Windows even while a download is running, and returns an honest `Err` when
+    /// update servers are unreachable (never faking success or delaying daily retry by 24h).
     pub async fn update_ytdlp_core(client: &Client) -> Result<String, String> {
         // Ensure JS runtime is present as part of engine health check
         if Self::js_runtime_arg().is_none() {
@@ -383,7 +483,7 @@ impl MediaExtractor {
         let (latest_tag, urls) = Self::resolve_ytdlp_release(client).await;
 
         if let (Some(ref cur), Some(ref latest)) = (&current_ver, &latest_tag) {
-            if cur >= latest {
+            if compare_dot_versions(cur, latest) != std::cmp::Ordering::Less {
                 return Ok(format!("Video extractor core is up to date (v{})", cur));
             }
         }
@@ -393,25 +493,55 @@ impl MediaExtractor {
 
         match Self::fetch_component(client, &urls, &tmp_bin, 15_000_000).await {
             Ok(()) => {
-                let _ = tokio::fs::remove_file(&local_bin).await;
-                tokio::fs::rename(&tmp_bin, &local_bin)
+                // Verify the new binary BEFORE touching the working copy
+                let tmp_for_verify = tmp_bin.clone();
+                let verified_ver = tokio::task::spawn_blocking(move || {
+                    Self::verify_ytdlp_binary(&tmp_for_verify)
+                })
+                .await
+                .ok()
+                .flatten();
+
+                let Some(new_ver) = verified_ver else {
+                    let _ = tokio::fs::remove_file(&tmp_bin).await;
+                    return Err("Downloaded yt-dlp binary failed integrity verification".to_string());
+                };
+
+                // Never downgrade an already-newer local/bundled binary
+                if let Some(ref cur) = current_ver {
+                    if compare_dot_versions(&new_ver, cur) == std::cmp::Ordering::Less {
+                        let _ = tokio::fs::remove_file(&tmp_bin).await;
+                        return Ok(format!("Video extractor core is up to date (v{})", cur));
+                    }
+                    if compare_dot_versions(&new_ver, cur) == std::cmp::Ordering::Equal {
+                        let _ = tokio::fs::remove_file(&tmp_bin).await;
+                        return Ok(format!("Video extractor core is up to date (v{})", cur));
+                    }
+                }
+
+                let tmp_c = tmp_bin.clone();
+                let dst_c = local_bin.clone();
+                tokio::task::spawn_blocking(move || replace_binary_safely(&tmp_c, &dst_c))
                     .await
-                    .map_err(|e| format!("Failed committing updated extractor binary: {}", e))?;
+                    .map_err(|e| format!("Binary swap task failed: {}", e))??;
 
-                let version = Self::verify_ytdlp_binary(&local_bin)
-                    .or(latest_tag)
-                    .unwrap_or_else(|| "latest".to_string());
-
-                Ok(format!("Video extractor core updated to version {}", version))
+                record_engine_log(format!(
+                    "[updater] yt-dlp updated: {} -> {}",
+                    current_ver.as_deref().unwrap_or("none"),
+                    new_ver
+                ));
+                Ok(format!("Video extractor core updated to version {}", new_ver))
             }
             Err(e) => {
                 let _ = tokio::fs::remove_file(&tmp_bin).await;
-                // If we already have a verified working modern binary (e.g. bundled v2026.10.26)
-                // and GitHub is unreachable, report the active version instead of failing.
                 if let Some(cur) = current_ver {
-                    return Ok(format!("Video extractor core active (v{})", cur));
+                    Err(format!(
+                        "Could not check/download yt-dlp update ({}) — still using active v{}",
+                        e, cur
+                    ))
+                } else {
+                    Err(format!("Could not update extractor core: {}", e))
                 }
-                Err(format!("Could not update extractor core: {}", e))
             }
         }
     }
@@ -597,8 +727,8 @@ impl MediaExtractor {
         let _ = tokio::fs::create_dir_all(&bin_dir).await;
 
         let qjs_urls = vec![
-            "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe".to_string(),
             "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-windows-x86_64.exe".to_string(),
+            "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe".to_string(),
         ];
         let tmp_qjs = qjs_local.with_extension(format!("exe.{}.tmp", uuid::Uuid::new_v4()));
         if Self::fetch_component(client, &qjs_urls, &tmp_qjs, 500_000).await.is_ok() {
@@ -727,7 +857,7 @@ impl MediaExtractor {
                 if let Some(local_ver) = Self::verify_ytdlp_binary(&local_bin) {
                     if let Some(ref b_path) = bundled {
                         if let Some(b_ver) = Self::verify_ytdlp_binary(b_path) {
-                            if b_ver > local_ver {
+                            if compare_dot_versions(&b_ver, &local_ver) == std::cmp::Ordering::Greater {
                                 let _ = std::fs::copy(b_path, &local_bin);
                                 return Some(b_path.clone());
                             }
@@ -2669,5 +2799,34 @@ mod tests {
         assert!(status.ffmpeg_ok);
         assert!(status.js_ok);
         assert!(status.ready);
+    }
+
+    #[test]
+    fn test_compare_dot_versions_numeric_and_prerelease() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_dot_versions("2026.11.23", "2026.11.9"), Ordering::Greater);
+        assert_eq!(compare_dot_versions("2026.11.23.1", "2026.11.23"), Ordering::Greater);
+        assert_eq!(compare_dot_versions("2026.11.23", "2026.11.23.0"), Ordering::Equal);
+        assert_eq!(compare_dot_versions("v2.7.10", "2.7.9"), Ordering::Greater);
+        assert_eq!(compare_dot_versions("2.8.0", "2.8.0-beta.1"), Ordering::Greater);
+        assert_eq!(compare_dot_versions("2.8.0-rc1", "2.8.0"), Ordering::Less);
+        assert_eq!(compare_dot_versions("2.7.7", "v2.7.7"), Ordering::Equal);
+    }
+
+    #[test]
+    fn test_replace_binary_safely_swaps_and_cleans_stale_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("yt-dlp.exe");
+        let stale = dir.path().join("yt-dlp.old.deadbeef.exe");
+        let tmp = dir.path().join("yt-dlp.exe.1234.tmp");
+
+        std::fs::write(&dest, b"old-binary").unwrap();
+        std::fs::write(&stale, b"stale-backup").unwrap();
+        std::fs::write(&tmp, b"new-binary-v2").unwrap();
+
+        replace_binary_safely(&tmp, &dest).expect("swap should succeed");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new-binary-v2");
+        assert!(!tmp.exists());
+        assert!(!stale.exists(), "stale .old.*.exe should be swept");
     }
 }

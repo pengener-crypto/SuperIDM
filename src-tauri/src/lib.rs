@@ -97,6 +97,7 @@ fn bring_window_to_front<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
             commands::focus_window,
             commands::get_engine_status,
             commands::check_app_update,
+            commands::download_and_launch_update,
             commands::export_diagnostic_report,
             commands::get_app_version,
             commands::set_max_concurrent,
@@ -202,8 +203,9 @@ fn bring_window_to_front<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
                 }
             });
 
-            // Silent daily yt-dlp background check (runs 6s after startup, at most once every 24h)
+            // Silent daily yt-dlp background check (runs 6s after startup, at most once every 24h on success)
             let mgr_bg = manager_clone.clone();
+            let app_bg = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(6)).await;
                 let stamp_path = dirs::data_local_dir()
@@ -221,13 +223,22 @@ fn bring_window_to_front<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
                 };
                 if should_check {
                     let client = mgr_bg.read().http_client.clone();
-                    if let Ok(msg) = engine::extractor::MediaExtractor::update_ytdlp_core(&client).await {
-                        engine::extractor::record_engine_log(format!("[daily-check] {}", msg));
-                        if let Some(p) = stamp_path {
-                            if let Some(parent) = p.parent() {
-                                let _ = tokio::fs::create_dir_all(parent).await;
+                    match engine::extractor::MediaExtractor::update_ytdlp_core(&client).await {
+                        Ok(msg) => {
+                            engine::extractor::record_engine_log(format!("[daily-check] {}", msg));
+                            if let Some(p) = stamp_path {
+                                if let Some(parent) = p.parent() {
+                                    let _ = tokio::fs::create_dir_all(parent).await;
+                                }
+                                let _ = tokio::fs::write(&p, now_secs.to_string()).await;
                             }
-                            let _ = tokio::fs::write(&p, now_secs.to_string()).await;
+                            if msg.contains("updated to version") {
+                                let _ = app_bg.emit("engine_updated", serde_json::json!({ "message": msg }));
+                            }
+                        }
+                        Err(e) => {
+                            // Do NOT write stamp file on failure so the next launch retries automatically
+                            engine::extractor::record_engine_log(format!("[daily-check] retry later: {}", e));
                         }
                     }
                 }

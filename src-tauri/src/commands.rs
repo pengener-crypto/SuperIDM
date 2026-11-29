@@ -2105,12 +2105,15 @@ pub async fn set_window_title(window: tauri::Window, title: String) -> Result<()
     window.set_title(&title).map_err(|e| e.to_string())
 }
 
-/// Open an external HTTP/HTTPS URL safely in the default web browser without shell command parsing.
+/// Open an external HTTP/HTTPS or Microsoft Store URL safely without shell command parsing.
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        return Err("Only http:// and https:// URLs can be opened externally".to_string());
+    let allowed = trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("ms-windows-store://");
+    if !allowed {
+        return Err("Only http://, https://, and ms-windows-store:// URLs can be opened externally".to_string());
     }
     #[cfg(target_os = "windows")]
     {
@@ -2138,7 +2141,30 @@ pub async fn get_engine_status() -> Result<crate::engine::extractor::EngineStatu
         .map_err(|e| format!("Engine status probe failed: {}", e))
 }
 
+/// Detect whether the currently running SuperIDM executable is packaged as MSIX (Microsoft Store),
+/// NSIS (installed in Program Files / AppData), or Portable.
+fn detect_install_channel_from_path(exe_path: &std::path::Path) -> &'static str {
+    let lower = exe_path.to_string_lossy().to_lowercase();
+    if lower.contains("\\windowsapps\\") || lower.contains("/windowsapps/") {
+        "msix"
+    } else if lower.contains("\\program files") || lower.contains("\\appdata\\local\\programs\\") {
+        "nsis"
+    } else {
+        "portable"
+    }
+}
+
+/// Verify that an update download URL strictly points to the official SuperIDM GitHub Releases host.
+fn is_trusted_update_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://github.com/pengener-crypto/SuperIDM/releases/download/")
+        || trimmed.starts_with("https://objects.githubusercontent.com/")
+        || trimmed.starts_with("https://release-assets.githubusercontent.com/")
+}
+
 /// Check GitHub Releases for a newer version of SuperIDM desktop app.
+/// Uses GitHub Releases API first and falls back to the rate-limit-free `/releases/latest` HTML redirect
+/// if the IP hits GitHub's 60 req/hr unauthenticated API limit.
 #[tauri::command]
 pub async fn check_app_update(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let client = {
@@ -2146,59 +2172,281 @@ pub async fn check_app_update(state: State<'_, AppState>) -> Result<serde_json::
         mgr.http_client.clone()
     };
     let current = env!("CARGO_PKG_VERSION").trim_start_matches('v').to_string();
-    let req = client
+    let install_channel = std::env::current_exe()
+        .map(|p| detect_install_channel_from_path(&p))
+        .unwrap_or("portable");
+
+    let api_req = client
         .get("https://api.github.com/repos/pengener-crypto/SuperIDM/releases/latest")
         .header("User-Agent", format!("SuperIDM-Core/{}", current))
         .header("Accept", "application/vnd.github+json")
         .send();
 
-    let resp = tokio::time::timeout(std::time::Duration::from_secs(8), req)
-        .await
-        .map_err(|_| "Update server timed out".to_string())?
-        .map_err(|e| format!("Update check failed: {}", e))?;
+    let mut latest = current.clone();
+    let mut setup_url = String::new();
+    let mut portable_url = String::new();
+    let mut asset_size: u64 = 0;
+    let mut release_notes = String::new();
+    let mut release_url = "https://github.com/pengener-crypto/SuperIDM/releases/latest".to_string();
+    let mut resolved_via_api = false;
 
-    if !resp.status().is_success() {
-        return Err(format!("GitHub API returned HTTP {}", resp.status()));
-    }
-
-    let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let latest_raw = json
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&current);
-    let latest = latest_raw.trim().trim_start_matches('v').to_string();
-
-    let parse_ver = |s: &str| -> (u32, u32, u32) {
-        let mut parts = s.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-        (
-            parts.next().unwrap_or(0),
-            parts.next().unwrap_or(0),
-            parts.next().unwrap_or(0),
-        )
-    };
-    let update_available = parse_ver(&latest) > parse_ver(&current);
-
-    let mut setup_url = format!(
-        "https://github.com/pengener-crypto/SuperIDM/releases/download/v{}/SuperIDM_Setup.exe",
-        latest
-    );
-    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
-        for a in assets {
-            if a.get("name").and_then(|n| n.as_str()) == Some("SuperIDM_Setup.exe") {
-                if let Some(dl) = a.get("browser_download_url").and_then(|u| u.as_str()) {
-                    setup_url = dl.to_string();
+    match tokio::time::timeout(std::time::Duration::from_secs(8), api_req).await {
+        Ok(Ok(resp)) if resp.status().is_success() => {
+            let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+            if let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) {
+                latest = tag.trim().trim_start_matches(['v', 'V']).to_string();
+            }
+            if let Some(body) = json.get("body").and_then(|v| v.as_str()) {
+                release_notes = body.chars().take(1200).collect();
+            }
+            if let Some(html) = json.get("html_url").and_then(|v| v.as_str()) {
+                release_url = html.to_string();
+            }
+            if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
+                for a in assets {
+                    let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                    let dl = a.get("browser_download_url").and_then(|u| u.as_str());
+                    if name == "SuperIDM_Setup.exe" {
+                        if let Some(u) = dl {
+                            setup_url = u.to_string();
+                        }
+                        if let Some(sz) = a.get("size").and_then(|s| s.as_u64()) {
+                            asset_size = sz;
+                        }
+                    } else if name == "SuperIDM.exe" {
+                        if let Some(u) = dl {
+                            portable_url = u.to_string();
+                        }
+                    }
                 }
             }
+            resolved_via_api = true;
+        }
+        Ok(Ok(resp)) if resp.status().as_u16() == 403 || resp.status().as_u16() == 429 => {
+            // Rate-limited on GitHub API — fall through to zero-quota HTML redirect probe below
+            crate::engine::extractor::record_engine_log(format!(
+                "[app-update] GitHub API returned HTTP {}, using redirect fallback",
+                resp.status()
+            ));
+        }
+        Ok(Ok(resp)) => {
+            return Err(format!("GitHub API returned HTTP {}", resp.status()));
+        }
+        Ok(Err(e)) => {
+            return Err(format!("Update check failed: {}", e));
+        }
+        Err(_) => {
+            return Err("Update server timed out".to_string());
         }
     }
+
+    // Zero-rate-limit fallback: follow redirect from github.com/.../releases/latest -> .../releases/tag/vX.Y.Z
+    if !resolved_via_api {
+        let fb_req = client
+            .head("https://github.com/pengener-crypto/SuperIDM/releases/latest")
+            .header("User-Agent", format!("SuperIDM-Core/{}", current))
+            .send();
+        let fb_resp = tokio::time::timeout(std::time::Duration::from_secs(8), fb_req)
+            .await
+            .map_err(|_| "Update server timed out".to_string())?
+            .map_err(|e| format!("Update check failed: {}", e))?;
+        let final_url = fb_resp.url().as_str().to_string();
+        if let Some((_, tag_part)) = final_url.rsplit_once("/tag/") {
+            let clean_tag = tag_part
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches(['v', 'V']);
+            if !clean_tag.is_empty() {
+                latest = clean_tag.to_string();
+                release_url = final_url;
+            }
+        } else {
+            return Err("Could not resolve latest release tag from GitHub".to_string());
+        }
+    }
+
+    if setup_url.is_empty() {
+        setup_url = format!(
+            "https://github.com/pengener-crypto/SuperIDM/releases/download/v{}/SuperIDM_Setup.exe",
+            latest
+        );
+    }
+    if portable_url.is_empty() {
+        portable_url = format!(
+            "https://github.com/pengener-crypto/SuperIDM/releases/download/v{}/SuperIDM.exe",
+            latest
+        );
+    }
+
+    let update_available = crate::engine::extractor::compare_dot_versions(&latest, &current)
+        == std::cmp::Ordering::Greater;
 
     Ok(serde_json::json!({
         "current_version": current,
         "latest_version": latest,
         "update_available": update_available,
+        "install_channel": install_channel,
         "download_url": setup_url,
-        "release_url": json.get("html_url").and_then(|u| u.as_str()).unwrap_or("https://github.com/pengener-crypto/SuperIDM/releases/latest"),
+        "portable_url": portable_url,
+        "store_url": "ms-windows-store://search/?query=SuperIDM",
+        "asset_size": asset_size,
+        "release_notes": release_notes,
+        "release_url": release_url,
     }))
+}
+
+/// Download the official SuperIDM installer directly from GitHub Releases with real-time progress events,
+/// verify PE header (`MZ`) and minimum size, and launch it safely.
+#[tauri::command]
+pub async fn download_and_launch_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    version: Option<String>,
+) -> Result<String, String> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    let clean_url = url.trim().to_string();
+    if !is_trusted_update_url(&clean_url) {
+        return Err("Refused untrusted update download URL".to_string());
+    }
+
+    let client = {
+        let mgr = state.manager.read();
+        mgr.http_client.clone()
+    };
+
+    let safe_ver: String = version
+        .unwrap_or_else(|| "latest".to_string())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+        .take(24)
+        .collect();
+    let filename = format!(
+        "SuperIDM_Setup_v{}.exe",
+        if safe_ver.is_empty() { "latest" } else { &safe_ver }
+    );
+    let temp_dir = std::env::temp_dir().join("SuperIDM_Updates");
+    let _ = tokio::fs::create_dir_all(&temp_dir).await;
+    let dest_path = temp_dir.join(&filename);
+    let tmp_path = temp_dir.join(format!("{}.{}.tmp", filename, &uuid::Uuid::new_v4().to_string()[..8]));
+
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        client
+            .get(&clean_url)
+            .header("User-Agent", format!("SuperIDM-Core/{}", env!("CARGO_PKG_VERSION")))
+            .send(),
+    )
+    .await
+    .map_err(|_| "Update download connection timed out".to_string())?
+    .map_err(|e| format!("Failed connecting to update server: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Update server returned HTTP {}", resp.status()));
+    }
+
+    let total_bytes = resp.content_length().unwrap_or(0);
+    let mut file = tokio::fs::File::create(&tmp_path)
+        .await
+        .map_err(|e| format!("Could not create temp installer file: {}", e))?;
+
+    let mut stream = resp.bytes_stream();
+    let mut downloaded: u64 = 0;
+    let mut first_two = [0u8; 2];
+    let mut header_captured: usize = 0;
+    let mut last_emit = std::time::Instant::now();
+
+    let _ = app.emit(
+        "app_update_progress",
+        serde_json::json!({ "downloaded": 0u64, "total": total_bytes, "pct": 0u32, "stage": "downloading" }),
+    );
+
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(45), stream.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                if header_captured < 2 {
+                    for &b in chunk.iter() {
+                        if header_captured < 2 {
+                            first_two[header_captured] = b;
+                            header_captured += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if let Err(e) = file.write_all(&chunk).await {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(format!("Disk write error during update download: {}", e));
+                }
+                downloaded += chunk.len() as u64;
+                if last_emit.elapsed().as_millis() >= 150 {
+                    last_emit = std::time::Instant::now();
+                    let pct = if total_bytes > 0 {
+                        ((downloaded * 100) / total_bytes).min(99) as u32
+                    } else {
+                        0
+                    };
+                    let _ = app.emit(
+                        "app_update_progress",
+                        serde_json::json!({ "downloaded": downloaded, "total": total_bytes, "pct": pct, "stage": "downloading" }),
+                    );
+                }
+            }
+            Ok(Some(Err(e))) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(format!("Update download interrupted: {}", e));
+            }
+            Ok(None) => break,
+            Err(_) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err("Update download stalled (no data for 45s)".to_string());
+            }
+        }
+    }
+
+    let _ = file.flush().await;
+    drop(file);
+
+    // Sanity & integrity checks: must be a real Windows PE executable ("MZ") and >= 5 MB
+    if downloaded < 5_000_000 || header_captured < 2 || &first_two != b"MZ" {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err("Downloaded update installer failed integrity check (invalid executable)".to_string());
+    }
+
+    let _ = tokio::fs::remove_file(&dest_path).await;
+    tokio::fs::rename(&tmp_path, &dest_path)
+        .await
+        .map_err(|e| format!("Could not finalize downloaded installer: {}", e))?;
+
+    let _ = app.emit(
+        "app_update_progress",
+        serde_json::json!({ "downloaded": downloaded, "total": downloaded, "pct": 100u32, "stage": "launching" }),
+    );
+
+    // Launch installer cleanly via explorer.exe (handles UAC elevation safely on Windows)
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&dest_path)
+            .spawn()
+            .map_err(|e| format!("Failed launching installer: {}", e))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dest_path)
+            .spawn()
+            .map_err(|e| format!("Failed launching installer: {}", e))?;
+    }
+
+    Ok(dest_path.to_string_lossy().to_string())
 }
 
 /// Generate a complete diagnostic report (engine binaries, versions, tasks, backend & UI logs)
@@ -2585,6 +2833,26 @@ mod tests {
         let file_path = tmp.path().join("not_a_dir.txt");
         std::fs::write(&file_path, b"hi").unwrap();
         assert!(validate_and_ensure_save_dir(&file_path.to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn test_detect_install_channel_and_trusted_update_url() {
+        assert_eq!(
+            detect_install_channel_from_path(std::path::Path::new(r"C:\Program Files\WindowsApps\KuthaSoftWorks.SuperIDM_2.7.7.0_x64\super-idm.exe")),
+            "msix"
+        );
+        assert_eq!(
+            detect_install_channel_from_path(std::path::Path::new(r"C:\Program Files\SuperIDM\super-idm.exe")),
+            "nsis"
+        );
+        assert_eq!(
+            detect_install_channel_from_path(std::path::Path::new(r"C:\Users\Haider\Desktop\SuperIDM.exe")),
+            "portable"
+        );
+
+        assert!(is_trusted_update_url("https://github.com/pengener-crypto/SuperIDM/releases/download/v2.7.8/SuperIDM_Setup.exe"));
+        assert!(!is_trusted_update_url("https://evil.example.com/SuperIDM_Setup.exe"));
+        assert!(!is_trusted_update_url("http://github.com/pengener-crypto/SuperIDM/releases/download/v2.7.8/SuperIDM_Setup.exe"));
     }
 }
 

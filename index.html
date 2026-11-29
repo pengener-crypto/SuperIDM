@@ -391,7 +391,7 @@ html[dir="rtl"] .flex.items-baseline {
   </nav>
   <div class="p-4 border-t border-outline-variant">
     <ul class="space-y-0.5">
-      <li><a class="slink" id="nav-settings" data-act="nav" data-view="settings"><span class="material-symbols-outlined text-[20px]">settings</span><span id="txtNavSettings" class="text-[14px]" style="font-family:Inter">Settings</span></a></li>
+      <li><a class="slink" id="nav-settings" data-act="nav" data-view="settings"><span class="material-symbols-outlined text-[20px]">settings</span><span id="txtNavSettings" class="text-[14px]" style="font-family:Inter">Settings</span><span id="settingsUpdateDot" class="hidden ms-auto text-[10px] px-1.5 py-0.5 rounded-full bg-primary-container text-on-primary-container font-bold animate-pulse" style="font-family:'JetBrains Mono'">NEW</span></a></li>
       <li><a class="slink" id="nav-logs" data-act="nav" data-view="logs"><span class="material-symbols-outlined text-[20px]">terminal</span><span id="txtNavLogs" class="text-[14px]" style="font-family:Inter">Logs</span></a></li>
     </ul>
     <div class="mt-3 px-3 flex items-center gap-3">
@@ -431,6 +431,33 @@ html[dir="rtl"] .flex.items-baseline {
       </div>
     </div>
   </header>
+
+  <!-- PERSISTENT APP UPDATE BANNER (hidden until a newer GitHub Release is found) -->
+  <div id="appUpdateBanner" class="hidden shrink-0 px-6 py-2.5 bg-primary-container/15 border-b border-primary/30 flex items-center justify-between gap-4 flex-wrap">
+    <div class="flex items-center gap-3 min-w-0 flex-1">
+      <span class="material-symbols-outlined text-primary text-[22px] flex-shrink-0">system_update_alt</span>
+      <div class="min-w-0 flex-1">
+        <div id="appUpdateBannerTitle" class="text-[13px] font-bold text-on-surface truncate" style="font-family:Inter">New SuperIDM update available</div>
+        <div id="appUpdateBannerSub" class="text-[11px] text-on-surface-variant truncate font-mono">v2.7.7 &rarr; v2.7.8</div>
+        <div id="appUpdateProgressWrap" class="hidden mt-1.5 flex items-center gap-2 max-w-md">
+          <div class="flex-1 h-1.5 bg-surface-container-highest rounded-full overflow-hidden">
+            <div id="appUpdateProgressBar" class="h-full bg-primary transition-all duration-150" style="width:0%"></div>
+          </div>
+          <span id="appUpdateProgressTxt" class="text-[10px] text-primary font-mono flex-shrink-0" dir="ltr">0%</span>
+        </div>
+      </div>
+    </div>
+    <div class="flex items-center gap-2 flex-shrink-0">
+      <button type="button" id="btnBannerReleaseNotes" onclick="openUpdateReleaseNotes()" class="px-2.5 py-1 text-[11.5px] font-medium text-on-surface-variant hover:text-on-surface bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant rounded transition-all">Release Notes</button>
+      <button type="button" id="btnBannerInstallUpdate" onclick="installAppUpdate()" class="px-3.5 py-1 text-[12px] font-semibold bg-primary-container hover:bg-primary-fixed-dim text-on-primary-container rounded flex items-center gap-1.5 transition-all active:scale-95 shadow-sm">
+        <span class="material-symbols-outlined text-[15px]" id="icoBannerInstallUpdate">download</span>
+        <span id="txtBannerInstallUpdate">Download &amp; Install</span>
+      </button>
+      <button type="button" onclick="dismissAppUpdateBanner()" class="w-7 h-7 rounded flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-highest transition-colors" title="Dismiss">
+        <span class="material-symbols-outlined text-[16px]">close</span>
+      </button>
+    </div>
+  </div>
 
   <!-- ── NETWORK VIEW ── -->
   <div id="netView" class="p-6 flex-1 overflow-y-auto min-h-0 custom-scrollbar">
@@ -826,12 +853,21 @@ html[dir="rtl"] .flex.items-baseline {
       </div>
 
       <div class="col-span-2 bg-surface-container border border-outline-variant rounded p-5">
-        <div class="flex items-center justify-between mb-3">
-          <div id="stHdrAbout" class="text-[11px] text-on-surface-variant uppercase tracking-wider" style="font-family:'JetBrains Mono'">About SuperIDM</div>
-          <button onclick="checkAppUpdate(true)" id="btnCheckAppUpdate" class="px-3 py-1 bg-surface-container-highest hover:bg-surface-container-high text-primary border border-outline-variant rounded text-[11px] font-semibold flex items-center gap-1.5 transition-all active:scale-95">
-            <span class="material-symbols-outlined text-[14px]">system_update_alt</span>
-            <span id="checkAppUpdateTxt">Check App Update</span>
-          </button>
+        <div class="flex items-center justify-between mb-3 gap-2 flex-wrap">
+          <div class="flex items-center gap-2.5">
+            <div id="stHdrAbout" class="text-[11px] text-on-surface-variant uppercase tracking-wider" style="font-family:'JetBrains Mono'">About SuperIDM</div>
+            <span id="appUpdateStatusPill" class="hidden text-[10.5px] font-mono px-2 py-0.5 rounded border"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="installAppUpdate()" id="btnSettingsInstallUpdate" class="hidden px-3 py-1 bg-primary-container hover:bg-primary-fixed-dim text-on-primary-container rounded text-[11px] font-semibold flex items-center gap-1.5 transition-all active:scale-95">
+              <span class="material-symbols-outlined text-[14px]">download</span>
+              <span id="txtSettingsInstallUpdate">Install Update</span>
+            </button>
+            <button onclick="checkAppUpdate(true)" id="btnCheckAppUpdate" class="px-3 py-1 bg-surface-container-highest hover:bg-surface-container-high text-primary border border-outline-variant rounded text-[11px] font-semibold flex items-center gap-1.5 transition-all active:scale-95">
+              <span class="material-symbols-outlined text-[14px]">system_update_alt</span>
+              <span id="checkAppUpdateTxt">Check App Update</span>
+            </button>
+          </div>
         </div>
         <div class="grid grid-cols-4 gap-4 text-[13px]" style="font-family:'JetBrains Mono'">
           <div class="bg-surface-container-low rounded p-3"><div id="stLblVer" class="text-[11px] text-on-surface-variant mb-1">Version</div><div id="stAppVersionVal" class="text-primary" dir="ltr">2.7.7</div></div>
@@ -1724,6 +1760,35 @@ function bindTauriEvents() {
             }
           }
           showT('info', curLang === 'ar' ? 'تجهيز محرك الفيديو' : 'Video Engine Setup', note);
+        }
+      });
+
+      listenFn('engine_updated', (event) => {
+        const p = event.payload || event;
+        const msg = (p && p.message) ? String(p.message) : 'Video extractor core updated';
+        addLog('success', `[ENGINE AUTO-UPDATE] ${msg}`);
+        refreshEngineStatusUI();
+        showT(
+          'success',
+          curLang === 'ar' ? 'تم تحديث محرك الفيديو' : 'Video Engine Updated',
+          msg
+        );
+      });
+
+      listenFn('app_update_progress', (event) => {
+        const p = event.payload || event;
+        if (!p) return;
+        const wrap = document.getElementById('appUpdateProgressWrap');
+        const bar = document.getElementById('appUpdateProgressBar');
+        const txt = document.getElementById('appUpdateProgressTxt');
+        const pct = Math.max(0, Math.min(100, Number(p.pct || 0)));
+        if (wrap) wrap.classList.remove('hidden');
+        if (bar) bar.style.width = `${pct}%`;
+        if (txt) {
+          const szInfo = p.total > 0 ? ` (${fmtSz(p.downloaded || 0)} / ${fmtSz(p.total)})` : '';
+          txt.textContent = p.stage === 'launching'
+            ? (curLang === 'ar' ? 'جارٍ التشغيل...' : 'Launching...')
+            : `${pct}%${szInfo}`;
         }
       });
 
@@ -5816,6 +5881,9 @@ function applyI18n() {
     const activeDl = dls.find(d => String(d.id) === String(currentIdmTaskId));
     if (activeDl) updateIdmModal(activeDl);
   }
+  if (typeof pendingAppUpdate !== 'undefined' && pendingAppUpdate) {
+    renderAppUpdateBanner();
+  }
   refreshEngineStatusUI();
 }
 
@@ -5915,33 +5983,176 @@ async function exportDiagnostics() {
 }
 window.exportDiagnostics = exportDiagnostics;
 
+let pendingAppUpdate = null;
+let isInstallingAppUpdate = false;
+
+function renderAppUpdateBanner() {
+  const info = pendingAppUpdate;
+  if (!info || !info.update_available) return;
+  const isAr = (curLang === 'ar');
+  const isMsix = info.install_channel === 'msix';
+  const szStr = info.asset_size > 0 ? ` • ${fmtSz(info.asset_size)}` : '';
+
+  const banner = document.getElementById('appUpdateBanner');
+  const titleEl = document.getElementById('appUpdateBannerTitle');
+  const subEl = document.getElementById('appUpdateBannerSub');
+  const btnNotes = document.getElementById('btnBannerReleaseNotes');
+  const txtInstall = document.getElementById('txtBannerInstallUpdate');
+  const dot = document.getElementById('settingsUpdateDot');
+  const pill = document.getElementById('appUpdateStatusPill');
+  const setInstBtn = document.getElementById('btnSettingsInstallUpdate');
+  const setInstTxt = document.getElementById('txtSettingsInstallUpdate');
+
+  if (titleEl) {
+    titleEl.textContent = isAr
+      ? `تحديث جديد متاح لـ SuperIDM (الإصدار v${info.latest_version})`
+      : `New SuperIDM update available (v${info.latest_version})`;
+  }
+  if (subEl) {
+    subEl.textContent = isMsix
+      ? (isAr ? `الإصدار الحالي v${info.current_version} → v${info.latest_version} (تحديث عبر Microsoft Store)` : `v${info.current_version} → v${info.latest_version} (Microsoft Store update)`)
+      : `v${info.current_version} → v${info.latest_version}${szStr}`;
+  }
+  if (btnNotes) btnNotes.textContent = isAr ? 'ما الجديد؟' : 'Release Notes';
+  if (txtInstall && !isInstallingAppUpdate) {
+    txtInstall.textContent = isMsix
+      ? (isAr ? 'فتح Microsoft Store' : 'Open Microsoft Store')
+      : (isAr ? 'تنزيل وتثبيت الآن' : 'Download & Install');
+  }
+  if (setInstTxt && !isInstallingAppUpdate) {
+    setInstTxt.textContent = isMsix
+      ? (isAr ? 'التحديث من المتجر' : 'Update in Store')
+      : (isAr ? `تثبيت v${info.latest_version}` : `Install v${info.latest_version}`);
+  }
+  if (pill) {
+    pill.textContent = isAr ? `متاح v${info.latest_version}` : `v${info.latest_version} available`;
+    pill.className = 'text-[10.5px] font-mono px-2 py-0.5 rounded border bg-primary-container/15 text-primary border-primary-container/30';
+  }
+  if (setInstBtn) setInstBtn.classList.remove('hidden');
+  if (dot) {
+    dot.textContent = isAr ? 'جديد' : 'NEW';
+    dot.classList.remove('hidden');
+  }
+  if (banner) banner.classList.remove('hidden');
+}
+
+function dismissAppUpdateBanner() {
+  const banner = document.getElementById('appUpdateBanner');
+  if (banner) banner.classList.add('hidden');
+}
+window.dismissAppUpdateBanner = dismissAppUpdateBanner;
+
+async function openUpdateReleaseNotes() {
+  const url = (pendingAppUpdate && pendingAppUpdate.release_url)
+    ? pendingAppUpdate.release_url
+    : 'https://github.com/pengener-crypto/SuperIDM/releases/latest';
+  if (hasTauriIPC()) {
+    try { await tauriCall('open_external_url', { url }); } catch (e) { window.open(url, '_blank'); }
+  } else {
+    window.open(url, '_blank');
+  }
+}
+window.openUpdateReleaseNotes = openUpdateReleaseNotes;
+
+async function installAppUpdate() {
+  if (!pendingAppUpdate || !pendingAppUpdate.update_available || isInstallingAppUpdate) return;
+  const info = pendingAppUpdate;
+  const isAr = (curLang === 'ar');
+
+  // Microsoft Store (MSIX) installations should update through the Store, never NSIS Setup
+  if (info.install_channel === 'msix') {
+    const storeUrl = info.store_url || 'ms-windows-store://search/?query=SuperIDM';
+    showT('info', isAr ? 'تحديث Microsoft Store' : 'Microsoft Store Update', isAr ? 'جارٍ فتح صفحة SuperIDM في متجر مايكروسوفت...' : 'Opening SuperIDM in Microsoft Store...');
+    if (hasTauriIPC()) {
+      await tauriCall('open_external_url', { url: storeUrl }).catch(() => tauriCall('open_external_url', { url: info.release_url }));
+    }
+    return;
+  }
+
+  if (!hasTauriIPC() || !info.download_url) return;
+
+  isInstallingAppUpdate = true;
+  const bannerBtn = document.getElementById('btnBannerInstallUpdate');
+  const setBtn = document.getElementById('btnSettingsInstallUpdate');
+  const txtInstall = document.getElementById('txtBannerInstallUpdate');
+  const icoInstall = document.getElementById('icoBannerInstallUpdate');
+  const wrap = document.getElementById('appUpdateProgressWrap');
+  if (bannerBtn) bannerBtn.disabled = true;
+  if (setBtn) setBtn.disabled = true;
+  if (wrap) wrap.classList.remove('hidden');
+  if (icoInstall) { icoInstall.textContent = 'sync'; icoInstall.classList.add('animate-spin'); }
+  if (txtInstall) txtInstall.textContent = isAr ? 'جارٍ التنزيل...' : 'Downloading...';
+
+  addLog('info', `[UPDATE] Downloading official installer v${info.latest_version}...`);
+  try {
+    const savedPath = await tauriCall('download_and_launch_update', {
+      url: info.download_url,
+      version: info.latest_version
+    });
+    addLog('success', `[UPDATE] Installer launched: ${savedPath}`);
+    showT(
+      'success',
+      isAr ? `تم تشغيل مثبّت v${info.latest_version}` : `Installer v${info.latest_version} Launched`,
+      isAr ? 'اتبع خطوات المثبّت لإكمال التحديث بنجاح.' : 'Follow the setup wizard to finish upgrading SuperIDM.'
+    );
+  } catch (e) {
+    addLog('error', `[UPDATE ERROR] ${e}`);
+    showT(
+      'error',
+      isAr ? 'تعذر التنزيل المباشر للتحديث' : 'Direct Update Download Failed',
+      isAr ? `${humanizeDownloadError(e)} — جارٍ فتح رابط التحميل في المتصفح...` : `${humanizeDownloadError(e)} — opening browser fallback...`
+    );
+    await tauriCall('open_external_url', { url: info.download_url }).catch(() => {});
+  } finally {
+    isInstallingAppUpdate = false;
+    if (bannerBtn) bannerBtn.disabled = false;
+    if (setBtn) setBtn.disabled = false;
+    if (icoInstall) { icoInstall.textContent = 'download'; icoInstall.classList.remove('animate-spin'); }
+    renderAppUpdateBanner();
+  }
+}
+window.installAppUpdate = installAppUpdate;
+
 async function checkAppUpdate(manual = false) {
   if (!hasTauriIPC()) return;
   const isAr = curLang === 'ar';
   const btn = document.getElementById('btnCheckAppUpdate');
   const txt = document.getElementById('checkAppUpdateTxt');
+  const pill = document.getElementById('appUpdateStatusPill');
   if (manual && btn) btn.disabled = true;
   if (manual && txt) txt.textContent = isAr ? 'جارٍ الفحص...' : 'Checking...';
   try {
     const info = await tauriCall('check_app_update');
     if (info && info.update_available) {
-      addLog('info', `[UPDATE] New version v${info.latest_version} available!`);
-      showT(
-        'info',
-        isAr ? `تحديث جديد متاح (v${info.latest_version})` : `Update Available (v${info.latest_version})`,
-        manual
-          ? (isAr ? 'جارٍ فتح رابط التحميل المباشر للنسخة الجديدة...' : 'Opening direct installer download...')
-          : (isAr ? 'افتح الإعدادات واضغط "فحص تحديث البرنامج" للتنزيل.' : 'Open Settings -> Check App Update to install.')
-      );
-      if (manual && info.download_url) {
-        await tauriCall('open_external_url', { url: info.download_url });
+      pendingAppUpdate = info;
+      addLog('info', `[UPDATE] New version v${info.latest_version} available (${info.install_channel || 'desktop'})!`);
+      renderAppUpdateBanner();
+      if (manual) {
+        showT(
+          'info',
+          isAr ? `تحديث جديد متاح (v${info.latest_version})` : `Update Available (v${info.latest_version})`,
+          info.install_channel === 'msix'
+            ? (isAr ? 'اضغط "فتح Microsoft Store" لتحديث التطبيق من المتجر.' : 'Click "Open Microsoft Store" to update.')
+            : (isAr ? 'اضغط "تنزيل وتثبيت الآن" من الشريط العلوي لتنزيل المثبّت مباشرةً.' : 'Click "Download & Install" in the top bar to upgrade.')
+        );
       }
-    } else if (manual && info) {
-      showT(
-        'success',
-        isAr ? 'البرنامج محدّث' : 'Up to Date',
-        isAr ? `أنت تستخدم أحدث إصدار حالياً (v${info.current_version})` : `You are running the latest version (v${info.current_version})`
-      );
+    } else if (info) {
+      pendingAppUpdate = null;
+      const dot = document.getElementById('settingsUpdateDot');
+      if (dot) dot.classList.add('hidden');
+      const setInstBtn = document.getElementById('btnSettingsInstallUpdate');
+      if (setInstBtn) setInstBtn.classList.add('hidden');
+      if (pill) {
+        pill.textContent = isAr ? `محدّث (v${info.current_version})` : `Up to date (v${info.current_version})`;
+        pill.className = 'text-[10.5px] font-mono px-2 py-0.5 rounded border bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+      }
+      if (manual) {
+        showT(
+          'success',
+          isAr ? 'البرنامج محدّث' : 'Up to Date',
+          isAr ? `أنت تستخدم أحدث إصدار حالياً (v${info.current_version})` : `You are running the latest version (v${info.current_version})`
+        );
+      }
     }
   } catch (e) {
     if (manual) {
