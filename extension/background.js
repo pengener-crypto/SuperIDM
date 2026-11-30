@@ -903,7 +903,10 @@ if (onDeterminingEvent && typeof onDeterminingEvent.addListener === 'function') 
     }
 
     const reqHeaders = pageHeaders(item.referrer, dlUrl);
-    const result = await sendToSuperIDM(dlUrl, item.filename, null, reqHeaders, undefined, { incognito: Boolean(item.incognito) });
+    const result = await sendToSuperIDM(dlUrl, item.filename, null, reqHeaders, undefined, {
+      storeId: item.cookieStoreId || undefined,
+      incognito: Boolean(item.incognito)
+    });
     if (result && result.ok) {
       try {
         chrome.downloads.cancel(item.id, () => {

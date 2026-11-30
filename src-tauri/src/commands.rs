@@ -29,6 +29,9 @@ fn validate_and_ensure_save_dir(raw_path: &str) -> Result<PathBuf, String> {
         return Err("Invalid null byte in save directory path".to_string());
     }
     let pb = PathBuf::from(trimmed);
+    if crate::engine::is_unc_path(&pb) {
+        return Err("Network UNC paths are not permitted as a save directory".to_string());
+    }
     if pb.exists() && !pb.is_dir() {
         return Err(format!("Path exists but is not a directory: {}", pb.display()));
     }
@@ -1693,24 +1696,27 @@ pub async fn cleanup_task_files(
         if let (Some(parent), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) {
             if parent.is_dir() && !stem.is_empty() {
                 if let Ok(mut entries) = tokio::fs::read_dir(parent).await {
-                    let prefix_dot = format!("{}.", stem);
+                    let folded_prefix_dot = format!("{}.", fold_ytdlp_windows_punctuation(stem));
                     while let Ok(Some(entry)) = entries.next_entry().await {
                         let ep = entry.path();
                         if !ep.is_file() {
                             continue;
                         }
                         if let Some(name) = ep.file_name().and_then(|n| n.to_str()) {
-                            let low = name.to_lowercase();
-                            let is_yt_temp = name.starts_with(&prefix_dot)
-                                && (low.contains(".part")
-                                    || low.ends_with(".ytdl")
-                                    || low.contains(".temp.")
-                                    || name[prefix_dot.len()..].starts_with('f')
-                                        && name[prefix_dot.len() + 1..]
-                                            .split('.')
-                                            .next()
+                            let folded_name = fold_ytdlp_windows_punctuation(name);
+                            let is_yt_temp = folded_name
+                                .strip_prefix(&folded_prefix_dot)
+                                .map(|rest| {
+                                    let low_rest = rest.to_ascii_lowercase();
+                                    low_rest.contains(".part")
+                                        || low_rest.ends_with(".ytdl")
+                                        || low_rest.contains(".temp.")
+                                        || rest.strip_prefix('f')
+                                            .and_then(|after_f| after_f.split('.').next())
                                             .map(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit() || c == '-'))
-                                            .unwrap_or(false));
+                                            .unwrap_or(false)
+                                })
+                                .unwrap_or(false);
                             if is_yt_temp && remove_file_with_retry(&ep).await {
                                 deleted.push(ep.to_string_lossy().to_string());
                             }
@@ -1728,43 +1734,95 @@ pub async fn cleanup_task_files(
     deleted
 }
 
+/// Resolve a path to a canonical form (with matching Windows `\\?\` prefix) even when the
+/// target leaf file does not exist yet (e.g. active/paused `.part` downloads).
+/// Rejects UNC paths and any `..` traversal components.
+fn canonicalize_for_containment(path: &std::path::Path) -> Option<PathBuf> {
+    if crate::engine::is_unc_path(path) {
+        return None;
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        } else {
+            break;
+        }
+        if let Ok(mut canon) = std::fs::canonicalize(parent) {
+            for seg in tail.into_iter().rev() {
+                canon.push(seg);
+            }
+            return Some(canon);
+        }
+        cur = parent;
+    }
+    None
+}
+
 /// Verify that a local file path is non-UNC and belongs to either a tracked task or a download directory.
 fn is_path_within_allowed_roots(path: &std::path::Path, allowed_roots: &[PathBuf]) -> bool {
-    if crate::engine::is_unc_path(path) {
+    let Some(canon_target) = canonicalize_for_containment(path) else {
         return false;
-    }
-    let canon_target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    };
     allowed_roots.iter().any(|root| {
-        if crate::engine::is_unc_path(root) {
+        let Some(canon_root) = canonicalize_for_containment(root) else {
             return false;
-        }
-        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        };
         canon_target == canon_root || canon_target.starts_with(&canon_root)
     })
 }
 
-/// Collect safe roots: default download dir + parent directories of tracked tasks.
+/// Collect safe roots: default download dir + directories of tracked tasks (supports both file and folder destinations).
 fn collect_allowed_download_roots(mgr: &downloader::DownloadManager) -> Vec<PathBuf> {
     let mut roots = vec![mgr.default_download_dir.clone()];
     for h in mgr.tasks.values() {
         let dp = PathBuf::from(&h.metadata.destination);
-        if let Some(parent) = dp.parent() {
-            if parent.is_dir() && !crate::engine::is_unc_path(parent) && !roots.iter().any(|r| r == parent) {
-                roots.push(parent.to_path_buf());
+        let dir_opt = if dp.is_dir() {
+            Some(dp.as_path())
+        } else {
+            dp.parent()
+        };
+        if let Some(dir) = dir_opt {
+            if dir.is_dir() && !crate::engine::is_unc_path(dir) && !roots.iter().any(|r| r == dir) {
+                roots.push(dir.to_path_buf());
             }
         }
     }
     roots
 }
 
+/// Fold ONLY yt-dlp's exact 7 Windows fullwidth punctuation substitutions (`？｜：＊＂／＼`) to `_`.
+/// Unlike fuzzy alphanumeric matching, `-`, spaces, digits, and all other characters remain exact,
+/// so `Report-2026.zip` and `Report_2026.zip` NEVER collide while `Video？.mp4` matches `Video_.mp4`.
+fn fold_ytdlp_windows_punctuation(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '？' | '｜' | '：' | '＊' | '＂' | '／' | '＼' => '_',
+            other => other,
+        })
+        .collect()
+}
+
 /// Resolve exact candidate file paths (NO fuzzy deletion matching — prevents accidentally deleting
-/// unrelated files with similar names like `Report-2026.zip` when cancelling `Report_2026.zip`).
+/// unrelated files with similar names like `Report-2026.zip` when cancelling `Report_2026.zip`,
+/// while still locating exact yt-dlp Windows fullwidth-punctuation filenames like `Video？.mp4`).
 fn resolve_exact_candidate_paths(
     raw_dest: Option<&str>,
     raw_filename: Option<&str>,
     default_dir: &std::path::Path,
 ) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
     let safe_fname = raw_filename
         .map(|s| s.trim())
         .filter(|s| !s.is_empty() && !s.contains("..") && !s.contains('/') && !s.contains('\\'));
@@ -1772,12 +1830,14 @@ fn resolve_exact_candidate_paths(
         let dp = PathBuf::from(d_str);
         if !crate::engine::is_unc_path(&dp) {
             if dp.is_dir() {
+                search_dirs.push(dp.clone());
                 if let Some(fname) = safe_fname {
                     candidates.push(dp.join(fname));
                 }
             } else {
                 candidates.push(dp.clone());
                 if let Some(parent) = dp.parent().filter(|p| p.is_dir()) {
+                    search_dirs.push(parent.to_path_buf());
                     if let Some(fname) = safe_fname {
                         let p_fname = parent.join(fname);
                         if !candidates.contains(&p_fname) {
@@ -1792,6 +1852,38 @@ fn resolve_exact_candidate_paths(
         let in_default = default_dir.join(fname);
         if !candidates.contains(&in_default) {
             candidates.push(in_default);
+        }
+        if default_dir.is_dir() && !search_dirs.iter().any(|d| d == default_dir) {
+            search_dirs.push(default_dir.to_path_buf());
+        }
+    }
+
+    // If no exact candidate exists on disk, check exact yt-dlp fullwidth-punctuation equivalent ONLY
+    if !candidates.iter().any(|c| c.is_file()) {
+        if let Some(ref_name) = safe_fname.map(|s| s.to_string()).or_else(|| {
+            candidates
+                .first()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+        }) {
+            let folded_ref = fold_ytdlp_windows_punctuation(&ref_name);
+            for dir in search_dirs {
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let ep = entry.path();
+                        if !ep.is_file() {
+                            continue;
+                        }
+                        if let Some(ename) = ep.file_name().and_then(|n| n.to_str()) {
+                            if ename != ref_name && fold_ytdlp_windows_punctuation(ename) == folded_ref {
+                                if !candidates.contains(&ep) {
+                                    candidates.push(ep);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     candidates
@@ -1956,7 +2048,7 @@ pub async fn open_download_folder(
                 raw_pb
             } else if let Some(parent) = raw_pb
                 .parent()
-                .filter(|p| p.is_dir() && p.parent().is_some() && raw_pb.is_absolute() && is_path_within_allowed_roots(p, &allowed_roots))
+                .filter(|p| p.is_dir() && raw_pb.is_absolute() && is_path_within_allowed_roots(p, &allowed_roots))
             {
                 parent.to_path_buf()
             } else {
@@ -2260,6 +2352,10 @@ pub async fn check_disk_space(
     } else {
         state.manager.read().default_download_dir.clone()
     };
+
+    if crate::engine::is_unc_path(&dest_dir) {
+        return Err("Network UNC paths are not permitted".to_string());
+    }
 
     let available = storage::get_available_disk_space(&dest_dir)
         .map_err(|e| format!("Could not inspect disk space: {}", e))?;
@@ -3163,6 +3259,45 @@ mod tests {
         let redacted = crate::engine::redact_sensitive_url("https://alice:secret@cdn.example.com/v.mp4?token=abc123&quality=1080&sig=xyz");
         assert!(!redacted.contains("secret") && !redacted.contains("abc123") && !redacted.contains("xyz"));
         assert!(redacted.contains("quality=1080"));
+    }
+
+    #[test]
+    fn test_windows_path_containment_nonexistent_part_and_exact_cancel() {
+        let dir = TempDir::new().unwrap();
+        let allowed = vec![dir.path().to_path_buf()];
+
+        // Non-existent target file (e.g. active/paused `.part` task) MUST pass Windows `\\?\` prefix check!
+        let nonexistent_target = dir.path().join("in_progress_video.mp4");
+        assert!(!nonexistent_target.exists());
+        assert!(
+            is_path_within_allowed_roots(&nonexistent_target, &allowed),
+            "Non-existent download target inside allowed dir must pass containment check"
+        );
+
+        // Traversal (`..`), UNC, and outside paths MUST be rejected
+        assert!(!is_path_within_allowed_roots(&dir.path().join("..").join("escape.exe"), &allowed));
+        assert!(!is_path_within_allowed_roots(std::path::Path::new(r"\\attacker\share\evil.exe"), &allowed));
+        assert!(validate_and_ensure_save_dir(r"\\attacker\share\downloads").is_err());
+
+        // Exact yt-dlp fullwidth punctuation matches `？` <-> `_`, NEVER collides `-` vs `_`
+        let ytdlp_video = dir.path().join("Is Google Gemini Back？.mp4");
+        let unrelated_zip = dir.path().join("Report-2026.zip");
+        std::fs::write(&ytdlp_video, b"mp4").unwrap();
+        std::fs::write(&unrelated_zip, b"zip").unwrap();
+
+        let video_cands = resolve_exact_candidate_paths(
+            Some(&dir.path().to_string_lossy()),
+            Some("Is Google Gemini Back_.mp4"),
+            dir.path(),
+        );
+        assert!(video_cands.contains(&ytdlp_video), "Should resolve exact yt-dlp fullwidth punctuation variant");
+
+        let zip_cands = resolve_exact_candidate_paths(
+            Some(&dir.path().to_string_lossy()),
+            Some("Report_2026.zip"),
+            dir.path(),
+        );
+        assert!(!zip_cands.contains(&unrelated_zip), "Must NEVER match unrelated Report-2026.zip when cancelling Report_2026.zip");
     }
 }
 

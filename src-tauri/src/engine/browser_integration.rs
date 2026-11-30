@@ -219,7 +219,10 @@ pub fn launch_browser_extension_page(browser: &str) -> Result<(), String> {
                     "vivaldi" | "vivaldi_dev" => "vivaldi.exe",
                     _ => "chrome.exe",
                 };
-                if Command::new(browser_exe).args([&load_ext_arg, target_url]).spawn().is_err() {
+                let launched_from_path = crate::engine::extractor::MediaExtractor::find_executable(browser_exe)
+                    .and_then(|resolved| Command::new(resolved).args([&load_ext_arg, target_url]).spawn().ok())
+                    .is_some();
+                if !launched_from_path {
                     let _ = Command::new(&explorer_bin).arg(ext_dir).spawn();
                 }
             }

@@ -396,16 +396,31 @@ impl MediaExtractor {
         Ok(())
     }
 
+    /// Map a winning yt-dlp download URL to its matching `SHA2-256SUMS` URL so nightly fallback
+    /// binaries are NEVER verified against stable release checksums (and vice versa).
+    fn matching_ytdlp_sums_url(won_url: &str, api_sums_url: Option<&str>) -> Option<String> {
+        if won_url.starts_with("https://github.com/yt-dlp/yt-dlp/releases/download/") {
+            api_sums_url.map(|s| s.to_string())
+        } else if won_url == "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" {
+            Some("https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS".to_string())
+        } else if won_url == "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp.exe" {
+            Some("https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/SHA2-256SUMS".to_string())
+        } else {
+            None
+        }
+    }
+
     /// Robust component downloader used for yt-dlp / FFmpeg / QuickJS / Deno bootstrap.
     ///
     /// Iterates across all mirror URLs first before sleeping and retrying, so if GitHub returns
     /// 502/504 in the user's region, it switches to the alternate mirror immediately.
+    /// Returns the winning mirror URL on success.
     pub async fn fetch_component(
         client: &Client,
         urls: &[String],
         dest: &std::path::Path,
         min_size: u64,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         use futures_util::StreamExt;
         use std::time::Duration;
         use tokio::io::AsyncWriteExt;
@@ -471,7 +486,7 @@ impl MediaExtractor {
                 drop(file);
 
                 if ok && written >= min_size {
-                    return Ok(());
+                    return Ok(url.clone());
                 }
                 if ok {
                     last_err = format!("{} sent a truncated file ({} bytes)", host, written);
@@ -501,10 +516,11 @@ impl MediaExtractor {
             eprintln!("[SuperIDM] Downloading standalone media extractor core to: {:?}", local_bin);
             let tmp_bin = local_bin.with_extension(format!("exe.{}.tmp", uuid::Uuid::new_v4()));
             let (_, urls, sums_url) = Self::resolve_ytdlp_release(client).await;
-            Self::fetch_component(client, &urls, &tmp_bin, 15_000_000)
+            let won_url = Self::fetch_component(client, &urls, &tmp_bin, 15_000_000)
                 .await
                 .map_err(|e| format!("Failed to download video extractor core: {}", e))?;
-            if let Err(e) = Self::verify_ytdlp_sha256(client, &tmp_bin, sums_url.as_deref()).await {
+            let matched_sums = Self::matching_ytdlp_sums_url(&won_url, sums_url.as_deref());
+            if let Err(e) = Self::verify_ytdlp_sha256(client, &tmp_bin, matched_sums.as_deref()).await {
                 let _ = tokio::fs::remove_file(&tmp_bin).await;
                 return Err(e);
             }
@@ -554,9 +570,10 @@ impl MediaExtractor {
         eprintln!("[SuperIDM] Updating standalone extractor core to: {:?}", tmp_bin);
 
         match Self::fetch_component(client, &urls, &tmp_bin, 15_000_000).await {
-            Ok(()) => {
-                // Verify cryptographic SHA-256 BEFORE executing the downloaded binary
-                if let Err(e) = Self::verify_ytdlp_sha256(client, &tmp_bin, sums_url.as_deref()).await {
+            Ok(won_url) => {
+                // Verify cryptographic SHA-256 against the matching release channel BEFORE executing
+                let matched_sums = Self::matching_ytdlp_sums_url(&won_url, sums_url.as_deref());
+                if let Err(e) = Self::verify_ytdlp_sha256(client, &tmp_bin, matched_sums.as_deref()).await {
                     let _ = tokio::fs::remove_file(&tmp_bin).await;
                     return Err(e);
                 }
@@ -868,47 +885,62 @@ impl MediaExtractor {
         None
     }
 
-    /// True for YouTube page / short links (these require the JS runtime).
+    /// True for YouTube page / short links (host-boundary checked so query strings cannot spoof YouTube).
     pub fn is_youtube_url(url: &str) -> bool {
-        let u = url.to_lowercase();
-        u.contains("youtube.com") || u.contains("youtu.be") || u.contains("youtube-nocookie.com")
+        Self::host_matches_domain(url, "youtube.com")
+            || Self::host_matches_domain(url, "youtu.be")
+            || Self::host_matches_domain(url, "youtube-nocookie.com")
     }
 
-    /// Check if an executable exists on PATH or common tools
+    /// Check if an executable exists on trusted `PATH` directories (pure Rust — never invokes `where.exe`,
+    /// which searches CWD before `PATH` on Windows, and skips relative/UNC/Downloads/TEMP directories).
     pub fn find_executable(name: &str) -> Option<PathBuf> {
-        #[cfg(target_os = "windows")]
+        let trimmed = name.trim();
+        if trimmed.is_empty()
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains("..")
+            || trimmed.contains('\0')
         {
-            use std::os::windows::process::CommandExt;
-            let mut cmd = Command::new("where");
-            let target = if name.ends_with(".exe") { name.to_string() } else { format!("{}.exe", name) };
-            cmd.arg(&target);
-            cmd.creation_flags(0x08000000);
-            if let Ok(output) = cmd.output() {
-                if output.status.success() {
-                    let out_str = String::from_utf8_lossy(&output.stdout);
-                    if let Some(first_line) = out_str.lines().next() {
-                        let pb = PathBuf::from(first_line.trim());
-                        if pb.exists() {
-                            return Some(pb);
-                        }
-                    }
-                }
-            }
+            return None;
         }
+        let path_var = std::env::var_os("PATH")?;
+        let untrusted_dirs: Vec<PathBuf> = [
+            std::env::current_dir().ok(),
+            dirs::download_dir(),
+            Some(std::env::temp_dir()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|d| std::fs::canonicalize(&d).unwrap_or(d))
+        .collect();
+
+        #[cfg(target_os = "windows")]
+        let target_name = if trimmed.to_ascii_lowercase().ends_with(".exe") {
+            trimmed.to_string()
+        } else {
+            format!("{}.exe", trimmed)
+        };
         #[cfg(not(target_os = "windows"))]
-        {
-            let mut cmd = Command::new("which");
-            cmd.arg(name);
-            if let Ok(output) = cmd.output() {
-                if output.status.success() {
-                    let out_str = String::from_utf8_lossy(&output.stdout);
-                    if let Some(first_line) = out_str.lines().next() {
-                        let pb = PathBuf::from(first_line.trim());
-                        if pb.exists() {
-                            return Some(pb);
-                        }
-                    }
-                }
+        let target_name = trimmed.to_string();
+
+        for dir in std::env::split_paths(&path_var) {
+            if dir.as_os_str().is_empty() || !dir.is_absolute() || crate::engine::is_unc_path(&dir) {
+                continue;
+            }
+            let Ok(canon_dir) = std::fs::canonicalize(&dir) else {
+                continue;
+            };
+            if !canon_dir.is_dir() {
+                continue;
+            }
+            // Skip CWD, Downloads, and %TEMP% entries to prevent Portable binary planting
+            if untrusted_dirs.iter().any(|u| canon_dir == *u || canon_dir.starts_with(u)) {
+                continue;
+            }
+            let candidate = canon_dir.join(&target_name);
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
         None
@@ -1356,8 +1388,86 @@ impl MediaExtractor {
         out
     }
 
-    /// Extract `Cookie` header into a domain-scoped temporary Netscape cookiejar file so
-    /// cookies are NEVER exposed on `yt-dlp`'s command line or leaked to third-party CDN hosts.
+    /// Private per-user directory for ephemeral yt-dlp Netscape cookie jars (`%LOCALAPPDATA%\SuperIDM\tmp`).
+    fn temp_cookie_dir() -> PathBuf {
+        dirs::data_local_dir()
+            .map(|d| d.join("SuperIDM").join("tmp"))
+            .unwrap_or_else(|| std::env::temp_dir().join("SuperIDM"))
+    }
+
+    /// Remove any leftover `superidm_ck_*.txt` files left behind by hard exits or crashes.
+    pub fn sweep_stale_temp_cookies() {
+        let dir = Self::temp_cookie_dir();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if name.starts_with("superidm_ck_") && name.ends_with(".txt") {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Compute `(domain, include_subdomains)` strictly satisfying Python `MozillaCookieJar`'s
+    /// `domain_specified == domain.starts_with('.')` invariant while preventing multi-part TLD supercookies
+    /// (e.g. `www.bbc.co.uk` -> `(".bbc.co.uk", "TRUE")`, `127.0.0.1` -> `("127.0.0.1", "FALSE")`).
+    fn netscape_cookie_domain(raw_host: &str) -> (String, &'static str) {
+        let host = raw_host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        if host.is_empty()
+            || host == "localhost"
+            || !host.contains('.')
+            || host.parse::<std::net::IpAddr>().is_ok()
+        {
+            return (host, "FALSE");
+        }
+        const MULTI_PART_SUFFIXES: &[&str] = &[
+            "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
+            "com.au", "net.au", "org.au", "edu.au", "gov.au",
+            "com.br", "net.br", "org.br",
+            "co.jp", "ne.jp", "or.jp", "go.jp", "ac.jp",
+            "co.kr", "or.kr", "go.kr",
+            "co.nz", "net.nz", "org.nz",
+            "co.za", "org.za",
+            "co.in", "net.in", "org.in", "gov.in",
+            "com.tr", "net.tr", "org.tr", "gen.tr",
+            "com.mx", "org.mx",
+            "com.cn", "net.cn", "org.cn", "gov.cn",
+            "com.tw", "org.tw",
+            "com.sg", "com.my", "com.ar", "com.sa", "com.eg",
+            "com.iq", "edu.iq", "gov.iq",
+            "com.ua", "com.hk", "com.pk", "com.ng", "com.ph", "com.vn",
+            "co.id", "co.th", "co.il", "com.pl", "com.ru", "spb.ru", "msk.ru",
+            "com.es", "com.co", "com.pe", "com.ve", "com.bd",
+            "com.kw", "com.ae", "com.qa", "com.jo", "com.lb",
+        ];
+        let labels: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
+        if labels.len() < 2 {
+            return (host, "FALSE");
+        }
+        let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
+        if MULTI_PART_SUFFIXES.contains(&last_two.as_str()) {
+            if labels.len() >= 3 {
+                (format!(".{}.{}", labels[labels.len() - 3], last_two), "TRUE")
+            } else {
+                // Public suffix itself (e.g. bare `co.uk`) — never emit a supercookie
+                (host, "FALSE")
+            }
+        } else {
+            (format!(".{}", last_two), "TRUE")
+        }
+    }
+
+    /// Extract `Cookie` header into a domain-scoped temporary Netscape cookiejar file inside
+    /// `%LOCALAPPDATA%\SuperIDM\tmp` so cookies are NEVER exposed on `yt-dlp`'s CLI argv
+    /// or leaked to third-party CDN hosts.
     fn write_temp_netscape_cookies(url: &str, headers: &[(String, String)]) -> Option<tempfile::NamedTempFile> {
         let raw_cookie = headers
             .iter()
@@ -1367,13 +1477,10 @@ impl MediaExtractor {
         let parsed = reqwest::Url::parse(url).ok()?;
         let host = parsed.host_str()?.to_ascii_lowercase();
         let secure = if parsed.scheme() == "https" { "TRUE" } else { "FALSE" };
-        // Scope to registrable-style parent domain for common multi-subdomain platforms (e.g. www.instagram.com -> .instagram.com)
-        let labels: Vec<&str> = host.split('.').collect();
-        let domain = if labels.len() >= 2 && !host.chars().all(|c| c.is_ascii_digit() || c == '.') {
-            format!(".{}.{}", labels[labels.len() - 2], labels[labels.len() - 1])
-        } else {
-            host
-        };
+        let (domain, include_sub) = Self::netscape_cookie_domain(&host);
+        if domain.is_empty() {
+            return None;
+        }
         let mut content = String::from("# Netscape HTTP Cookie File\n");
         let mut count = 0usize;
         for part in raw_cookie.split(';') {
@@ -1382,7 +1489,7 @@ impl MediaExtractor {
                 let n = name.trim();
                 let v = val.trim();
                 if !n.is_empty() && !n.contains('\t') && !v.contains('\t') {
-                    content.push_str(&format!("{}\tTRUE\t/\t{}\t0\t{}\t{}\n", domain, secure, n, v));
+                    content.push_str(&format!("{}\t{}\t/\t{}\t0\t{}\t{}\n", domain, include_sub, secure, n, v));
                     count += 1;
                 }
             }
@@ -1390,10 +1497,12 @@ impl MediaExtractor {
         if count == 0 {
             return None;
         }
+        let cookie_dir = Self::temp_cookie_dir();
+        let _ = std::fs::create_dir_all(&cookie_dir);
         let mut tmp = tempfile::Builder::new()
             .prefix("superidm_ck_")
             .suffix(".txt")
-            .tempfile()
+            .tempfile_in(&cookie_dir)
             .ok()?;
         use std::io::Write;
         tmp.write_all(content.as_bytes()).ok()?;
@@ -1585,12 +1694,14 @@ impl MediaExtractor {
             }
         }
 
-        // Pass Cookie via domain-scoped temporary Netscape file (never on CLI argv), and safe headers via --add-header
-        let _cookie_guard = Self::write_temp_netscape_cookies(&clean_url, extra_headers);
+        // Filter headers FIRST (drops Cookie for YouTube page URLs so yt-dlp's built-in YouTube client works reliably),
+        // then pass any retained Cookie via a domain-scoped temporary Netscape file (never on CLI argv).
+        let filtered_headers = Self::ytdlp_header_pairs(&clean_url, extra_headers);
+        let _cookie_guard = Self::write_temp_netscape_cookies(&clean_url, &filtered_headers);
         if let Some(ref ck_file) = _cookie_guard {
             cmd.arg("--cookies").arg(ck_file.path());
         }
-        for (name, value) in Self::ytdlp_header_pairs(&clean_url, extra_headers) {
+        for (name, value) in &filtered_headers {
             if !name.eq_ignore_ascii_case("cookie") {
                 cmd.arg("--add-header").arg(format!("{}:{}", name, value));
             }
@@ -1957,7 +2068,7 @@ impl MediaExtractor {
             record_engine_log(format!(
                 "[download] yt-dlp exit {:?} for {} | {}\n    stderr tail:\n    {}",
                 status.code(),
-                clean_url,
+                crate::engine::redact_sensitive_url(&clean_url),
                 last_err,
                 tail.join("\n    ")
             ));
@@ -2368,13 +2479,13 @@ impl MediaExtractor {
     pub async fn extract_cinemana_info(client: &Client, url: &str) -> Result<MediaExtractionInfo, String> {
         let target_id = if let Some(idx) = url.find("lastEpisodeVideoID=") {
             let after = &url[idx + 19..];
-            after.split('&').next().unwrap_or("").to_string()
+            after.split(['&', '#', '/', '?']).next().unwrap_or("").trim().to_string()
         } else if let Some(idx) = url.find("/video/ar/") {
             let after = &url[idx + 10..];
-            after.split('?').next().unwrap_or("").to_string()
+            after.split(['/', '?', '#', '&']).next().unwrap_or("").trim().to_string()
         } else if let Some(idx) = url.find("/video/en/") {
             let after = &url[idx + 10..];
-            after.split('?').next().unwrap_or("").to_string()
+            after.split(['/', '?', '#', '&']).next().unwrap_or("").trim().to_string()
         } else {
             return Err("Could not parse Cinemana video ID".into());
         };
@@ -2512,7 +2623,7 @@ impl MediaExtractor {
                 .or_else(|| err_msg.lines().rev().find(|l| !l.trim().is_empty()))
                 .unwrap_or("Video unavailable or invalid URL")
                 .trim();
-            record_engine_log(format!("[extract] failed for {} | {}", clean_url, first_line));
+            record_engine_log(format!("[extract] failed for {} | {}", crate::engine::redact_sensitive_url(&clean_url), first_line));
             return Err(first_line.to_string());
         }
 
@@ -3077,5 +3188,61 @@ mod tests {
         ] {
             assert!(MediaExtractor::is_likely_direct_file(sample), "Expected direct file: {}", sample);
         }
+    }
+
+    #[test]
+    fn test_netscape_cookie_domain_youtube_filtering_and_sums_pairing() {
+        // Host-boundary YouTube detection (query spoofing must not match)
+        assert!(MediaExtractor::is_youtube_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(MediaExtractor::is_youtube_url("https://youtu.be/dQw4w9WgXcQ"));
+        assert!(MediaExtractor::is_youtube_url("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"));
+        assert!(!MediaExtractor::is_youtube_url("https://example.com/?ref=youtube.com"));
+        assert!(!MediaExtractor::is_youtube_url("https://notyoutube.com/video.mp4"));
+
+        // Netscape cookie domain invariants: include_subdomains == "TRUE" iff domain starts with '.'
+        assert_eq!(MediaExtractor::netscape_cookie_domain("127.0.0.1"), ("127.0.0.1".to_string(), "FALSE"));
+        assert_eq!(MediaExtractor::netscape_cookie_domain("[::1]"), ("::1".to_string(), "FALSE"));
+        assert_eq!(MediaExtractor::netscape_cookie_domain("localhost"), ("localhost".to_string(), "FALSE"));
+        assert_eq!(MediaExtractor::netscape_cookie_domain("www.bbc.co.uk"), (".bbc.co.uk".to_string(), "TRUE"));
+        assert_eq!(MediaExtractor::netscape_cookie_domain("co.uk"), ("co.uk".to_string(), "FALSE"));
+        assert_eq!(MediaExtractor::netscape_cookie_domain("www.instagram.com"), (".instagram.com".to_string(), "TRUE"));
+
+        // Filtered headers drop Cookie for YouTube page URLs so --cookies is NOT created
+        let raw_headers = vec![
+            ("Cookie".to_string(), "sessionid=abc123; csrftoken=xyz".to_string()),
+            ("Referer".to_string(), "https://www.youtube.com/".to_string()),
+        ];
+        let yt_filtered = MediaExtractor::ytdlp_header_pairs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", &raw_headers);
+        assert!(MediaExtractor::write_temp_netscape_cookies("https://www.youtube.com/watch?v=dQw4w9WgXcQ", &yt_filtered).is_none());
+
+        // Non-YouTube authenticated sites receive valid Netscape cookiejar inside SuperIDM/tmp
+        let ig_filtered = MediaExtractor::ytdlp_header_pairs("https://www.instagram.com/reel/abc/", &raw_headers);
+        let ck_file = MediaExtractor::write_temp_netscape_cookies("https://www.instagram.com/reel/abc/", &ig_filtered)
+            .expect("Instagram cookie jar should be created");
+        let ck_text = std::fs::read_to_string(ck_file.path()).unwrap();
+        assert!(ck_text.contains(".instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tabc123"));
+
+        // IPv4 host uses FALSE (matches MozillaCookieJar domain_specified == initial_dot rule)
+        let local_ck = MediaExtractor::write_temp_netscape_cookies("http://127.0.0.1:8080/vid.m3u8", &raw_headers)
+            .expect("IPv4 cookie jar should be created");
+        let local_text = std::fs::read_to_string(local_ck.path()).unwrap();
+        assert!(local_text.contains("127.0.0.1\tFALSE\t/\tFALSE\t0\tsessionid\tabc123"));
+
+        // Stable vs Nightly SHA2-256SUMS pairing
+        let stable_sums = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/SHA2-256SUMS";
+        assert_eq!(
+            MediaExtractor::matching_ytdlp_sums_url(
+                "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
+                Some(stable_sums)
+            ).as_deref(),
+            Some(stable_sums)
+        );
+        assert_eq!(
+            MediaExtractor::matching_ytdlp_sums_url(
+                "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp.exe",
+                Some(stable_sums)
+            ).as_deref(),
+            Some("https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/SHA2-256SUMS")
+        );
     }
 }

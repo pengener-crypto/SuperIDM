@@ -117,6 +117,9 @@ fn bring_window_to_front<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
             let rpc_token = engine::rpc::get_or_create_rpc_token();
             let _ = engine::browser_integration::extract_and_sync_extension(&rpc_token);
 
+            // Sweep any leftover temporary yt-dlp cookie files from prior crashes/aborts
+            engine::extractor::MediaExtractor::sweep_stale_temp_cookies();
+
             // Ensure main window is displayed and focused on launch
             if let Some(window) = app.get_webview_window("main") {
                 bring_window_to_front(&window);

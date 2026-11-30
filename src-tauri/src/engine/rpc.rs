@@ -744,7 +744,7 @@ async fn dispatch_method(
                 });
             }
 
-            println!("[RPC] Queued secure download request: url={}, file={:?}", url, raw_filename);
+            println!("[RPC] Queued secure download request: url={}, file={:?}", crate::engine::redact_sensitive_url(url), raw_filename);
 
             serde_json::json!({ "status": "ok", "task_id": task_id, "message": "Download queued securely" })
         }

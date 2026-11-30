@@ -195,12 +195,29 @@ pub async fn scan_for_part_files(dir: &Path) -> Result<Vec<DownloadMetadata>, St
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) == Some("json") {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if stem.ends_with(".part") {
+                if let Some(target_leaf) = stem.strip_suffix(".part") {
+                    if target_leaf.is_empty()
+                        || target_leaf.contains("..")
+                        || target_leaf.contains('/')
+                        || target_leaf.contains('\\')
+                    {
+                        continue;
+                    }
                     match fs::read_to_string(&path).await {
                         Ok(contents) => {
                             match serde_json::from_str::<DownloadMetadata>(&contents) {
-                                Ok(mut meta) => {
-                                    meta.id = sanitize_task_id(&meta.id);
+                                Ok(raw_meta) => {
+                                    // Security: never trust arbitrary destination/URL/credentials from a `.part.json` file on disk
+                                    if raw_meta.status == crate::engine::types::TaskStatus::Completed {
+                                        continue;
+                                    }
+                                    let Ok(valid_url) = crate::engine::extractor::MediaExtractor::validate_http_url(&raw_meta.url) else {
+                                        continue;
+                                    };
+                                    let mut meta = sanitize_metadata_for_disk(&raw_meta);
+                                    meta.url = valid_url;
+                                    meta.filename = target_leaf.to_string();
+                                    meta.destination = dir.join(target_leaf).to_string_lossy().to_string();
                                     results.push(meta);
                                 }
                                 Err(e) => {
@@ -882,6 +899,58 @@ mod tests {
         let hdrs = clean_disk.custom_headers.unwrap();
         assert_eq!(hdrs.len(), 1);
         assert_eq!(hdrs[0].0, "Referer");
+    }
+
+    #[tokio::test]
+    async fn test_scan_for_part_files_hardens_untrusted_sidecar() {
+        let dir = TempDir::new().unwrap();
+        // 1. Poisoned destination pointing to Startup folder -> MUST be rebound to dir.join(target_leaf)
+        let poisoned = DownloadMetadata {
+            id: "evil'id".to_string(),
+            url: "https://example.com/archive.zip".to_string(),
+            destination: r"C:\Users\Victim\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\evil.bat".to_string(),
+            filename: "evil.bat".to_string(),
+            total_bytes: 100,
+            status: TaskStatus::Paused,
+            etag: None,
+            last_modified: None,
+            supports_range: true,
+            num_connections: 1,
+            priority: 0,
+            category: "Auto".to_string(),
+            format_id: None,
+            custom_headers: Some(vec![("Cookie".to_string(), "sid=secret".to_string())]),
+            chunks: vec![],
+            created_at: 0,
+            updated_at: 0,
+        };
+        std::fs::write(
+            dir.path().join("legit.zip.part.json"),
+            serde_json::to_string(&poisoned).unwrap(),
+        ).unwrap();
+
+        // 2. Invalid scheme URL -> MUST be rejected completely
+        let mut bad_scheme = poisoned.clone();
+        bad_scheme.url = "file:///C:/Windows/win.ini".to_string();
+        std::fs::write(
+            dir.path().join("badscheme.zip.part.json"),
+            serde_json::to_string(&bad_scheme).unwrap(),
+        ).unwrap();
+
+        // 3. Spoofed Completed status -> MUST be rejected completely
+        let mut completed = poisoned.clone();
+        completed.status = TaskStatus::Completed;
+        std::fs::write(
+            dir.path().join("done.zip.part.json"),
+            serde_json::to_string(&completed).unwrap(),
+        ).unwrap();
+
+        let scanned = scan_for_part_files(dir.path()).await.unwrap();
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].filename, "legit.zip");
+        assert_eq!(scanned[0].destination, dir.path().join("legit.zip").to_string_lossy().to_string());
+        assert!(scanned[0].custom_headers.is_none());
+        assert!(scanned[0].id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
     }
 }
 
