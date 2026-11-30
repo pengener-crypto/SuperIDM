@@ -46,6 +46,8 @@ jobs:
           & "msix_build\yt-dlp.exe" --version
           & "msix_build\qjs.exe" -e "console.log(6*7)"
           & "msix_build\ffmpeg.exe" -hide_banner -version | Select-Object -First 2
+          New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\SuperIDM\bin" | Out-Null
+          Copy-Item -Force "msix_build\*.exe" "$env:LOCALAPPDATA\SuperIDM\bin\"
 
       - name: Run Rust unit & integration tests on clean Windows
         shell: pwsh
