@@ -3,7 +3,7 @@
 **Publisher / Developer:** Kutha SoftWorks  
 **Application:** SuperIDM (Desktop Client & Browser Integration Extension)  
 **Effective Date:** September 2026  
-**Last Revised:** September 2026  
+**Last Revised:** November 2026  
 
 ---
 
