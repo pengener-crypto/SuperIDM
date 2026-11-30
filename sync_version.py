@@ -104,8 +104,8 @@ def apply_or_check(check_only: bool = False, update_date: bool = False) -> list[
     for rel_path, rules in _sync_rules(version, build_date):
         full_path = os.path.join(BASE_DIR, rel_path)
         if not os.path.exists(full_path):
-            # dist/ is gitignored and generated at build time, so don't fail clean CI checkouts
-            if rel_path.startswith("dist/"):
+            # dist/ and package-lock.json are gitignored, so don't fail clean CI checkouts
+            if rel_path.startswith("dist/") or rel_path == "package-lock.json":
                 continue
             issues.append(f"MISSING: {rel_path}")
             continue
