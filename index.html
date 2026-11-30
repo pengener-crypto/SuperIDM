@@ -333,10 +333,10 @@ html[dir="rtl"] code {
   direction: ltr !important;
   text-align: left !important;
 }
-html[dir="rtl"] .text-right {
+html[dir="rtl"] .text-right:not([dir="ltr"]):not(.rtl-keep-align) {
   text-align: left !important;
 }
-html[dir="rtl"] .text-left {
+html[dir="rtl"] .text-left:not([dir="ltr"]):not(.rtl-keep-align) {
   text-align: right !important;
 }
 
@@ -1554,6 +1554,66 @@ html[dir="rtl"] .flex.items-baseline {
 (function() {
 'use strict';
 
+// Hoisted constants & security helpers (prevents startup TDZ ReferenceError)
+const DEFAULT_BROWSER_EXTS = '3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 DEB DMG DOCX EXE FLAC FLV GZ ISO LZH M4A M4V MKV MOV MP3 MP4 MPG MSI OGG PDF PPTX RAR RPM TAR TORRENT WAV WMA WMV XAPK XLSX ZIP';
+const _deletedTaskIds = new Map();
+function _markTaskDeleted(id) {
+  const key = String(id);
+  const now = Date.now();
+  _deletedTaskIds.set(key, now);
+  for (const [k, ts] of _deletedTaskIds) {
+    if (now - ts > 6000) _deletedTaskIds.delete(k);
+  }
+}
+function _isRecentlyDeleted(id) {
+  const ts = _deletedTaskIds.get(String(id));
+  if (!ts) return false;
+  if (Date.now() - ts > 6000) { _deletedTaskIds.delete(String(id)); return false; }
+  return true;
+}
+function isSafeHttpUrl(raw) {
+  if (!raw || typeof raw !== 'string') return false;
+  const s = raw.trim();
+  if (!s || s.startsWith('-')) return false;
+  try {
+    const u = new URL(s);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.hostname);
+  } catch (e) {
+    return false;
+  }
+}
+function redactLogUrl(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  try {
+    const u = new URL(raw.trim());
+    if (u.username || u.password) { u.username = 'redacted'; u.password = ''; }
+    for (const key of [...u.searchParams.keys()]) {
+      if (/token|sig|key|auth|secret|pass|cookie|session|credential|hdnea|hdnts/i.test(key)) {
+        u.searchParams.set(key, 'REDACTED');
+      }
+    }
+    return u.toString();
+  } catch (e) {
+    return raw;
+  }
+}
+function stripSensitiveHeadersForStorage(headers) {
+  if (!headers) return undefined;
+  const isSens = (k) => /^(cookie|authorization|proxy-authorization)$/i.test(String(k || '').trim());
+  if (Array.isArray(headers)) {
+    const safe = headers.filter(pair => Array.isArray(pair) && !isSens(pair[0]));
+    return safe.length ? safe : undefined;
+  }
+  if (typeof headers === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(headers)) {
+      if (!isSens(k)) out[k] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  return undefined;
+}
+
 // ════════ GLOBAL ERROR HANDLER ════════
 window.onerror = function(msg, url, line, col, error) {
   console.error('[Global Error]', msg, line, col, error);
@@ -1823,20 +1883,47 @@ const FT = {
   aac: { i: 'music_note', l: 'Audio', c: 'Music' },
   pdf: { i: 'picture_as_pdf', l: 'PDF', c: 'Documents' },
   docx: { i: 'description', l: 'Document', c: 'Documents' },
+  doc: { i: 'description', l: 'Document', c: 'Documents' },
   xlsx: { i: 'table_chart', l: 'Spreadsheet', c: 'Documents' },
   pptx: { i: 'slideshow', l: 'Presentation', c: 'Documents' },
+  epub: { i: 'menu_book', l: 'eBook', c: 'Documents' },
+  txt: { i: 'article', l: 'Text', c: 'Documents' },
+  csv: { i: 'table_chart', l: 'CSV', c: 'Documents' },
   exe: { i: 'apps', l: 'Program', c: 'Programs' },
   msi: { i: 'apps', l: 'Installer', c: 'Programs' },
+  msix: { i: 'apps', l: 'Installer', c: 'Programs' },
+  dmg: { i: 'apps', l: 'Installer', c: 'Programs' },
   apk: { i: 'android', l: 'APK', c: 'Programs' },
+  xapk: { i: 'android', l: 'APK', c: 'Programs' },
   deb: { i: 'terminal', l: 'Package', c: 'Programs' },
   rpm: { i: 'terminal', l: 'Package', c: 'Programs' },
+  png: { i: 'image', l: 'Image', c: 'Other' },
+  jpg: { i: 'image', l: 'Image', c: 'Other' },
+  jpeg: { i: 'image', l: 'Image', c: 'Other' },
+  webp: { i: 'image', l: 'Image', c: 'Other' },
+  gif: { i: 'gif_box', l: 'Image', c: 'Other' },
+  svg: { i: 'image', l: 'Vector', c: 'Other' },
+  bmp: { i: 'image', l: 'Image', c: 'Other' },
+  avif: { i: 'image', l: 'Image', c: 'Other' },
 };
 
 function getFI(url) {
   if (!url) return { i: 'download', l: 'File', c: 'Other', n: 'download_task' };
-  const clean = url.split('#')[0].split('?')[0];
-  const parts = clean.split('/');
-  let n = parts[parts.length - 1] || 'download_task';
+  let n = '';
+  const str = String(url).trim();
+  if (/^https?:\/\//i.test(str)) {
+    try {
+      const parsed = new URL(str);
+      const segs = parsed.pathname.split('/').filter(Boolean);
+      n = segs.length > 0 ? decodeURIComponent(segs[segs.length - 1]) : '';
+    } catch (e) {
+      n = '';
+    }
+  } else {
+    const clean = str.split('#')[0].split('?')[0];
+    const parts = clean.split('/');
+    n = parts[parts.length - 1] || '';
+  }
   if (!n.trim()) n = 'download_task';
   const lo = n.toLowerCase();
   for (const [ext, inf] of Object.entries(FT)) {
@@ -1913,6 +2000,7 @@ async function syncFromBackend() {
     }
 
     tasks.forEach(t => {
+      if (_isRecentlyDeleted(t.id)) return;
       let dl = dls.find(d => String(d.id) === String(t.id));
       const fi = getFI(t.filename || t.url);
       const fname = t.filename || fi.n;
@@ -2053,7 +2141,7 @@ function persistLocalDls() {
       destination: d.destination,
       progress: d.progress,
       format: d.format,
-      headers: d.headers,
+      headers: stripSensitiveHeadersForStorage(d.headers),
       _localQueued: d._localQueued || undefined
     }));
     localStorage.setItem('superidm_dls', JSON.stringify(toSave));
@@ -2130,9 +2218,13 @@ function isAudioOnlyFormat(fmt) {
 async function addDL(rawUrl, opts = {}) {
   if (!rawUrl || !rawUrl.trim()) return;
   let url = cleanTargetUrl(rawUrl.trim());
+  const isAr = (curLang === 'ar');
   if (/^ftps?:\/\//i.test(url)) {
-    const isAr = (curLang === 'ar');
     showT('error', isAr ? 'بروتوكول غير مدعوم' : 'Unsupported Protocol', isAr ? 'روابط FTP غير مدعومة حالياً، يرجى استخدام رابط HTTP أو HTTPS.' : 'FTP URLs are not supported; please use an HTTP or HTTPS link.');
+    return;
+  }
+  if (/^(javascript|data|file|vbscript|blob):/i.test(url) || url.startsWith('-')) {
+    showT('error', isAr ? 'رابط غير صالح' : 'Invalid URL', isAr ? 'يُسمح فقط بروابط HTTP أو HTTPS.' : 'Only valid HTTP or HTTPS links are supported.');
     return;
   }
   const forceHttps = document.getElementById('forceHttpsOpt')?.checked ?? true;
@@ -2142,9 +2234,13 @@ async function addDL(rawUrl, opts = {}) {
   if (!/^https?:\/\//i.test(url)) {
     url = 'https://' + url;
   }
+  if (!isSafeHttpUrl(url)) {
+    showT('error', isAr ? 'رابط غير صالح' : 'Invalid URL', isAr ? 'تأكد من صحة رابط التحميل (HTTP/HTTPS).' : 'Please enter a valid HTTP or HTTPS download URL.');
+    return;
+  }
 
   const { i, l, c, n } = getFI(opts.filename || opts.name || url);
-  const finalName = opts.filename || opts.name || (n && n !== 'download' && n.includes('.') && !/^[a-f0-9]{24,64}$/i.test(n) ? n : undefined);
+  const finalName = opts.filename || opts.name || (n && n !== 'download' && n !== 'download_task' && n.includes('.') && !/^[a-f0-9]{24,64}$/i.test(n) ? n : undefined);
   const displayName = finalName || n || url;
   const conn = opts.conn || gMaxConn;
   const cat = (opts.cat && opts.cat !== 'Auto' && opts.cat !== 'Auto-detect') ? opts.cat : c;
@@ -2271,7 +2367,7 @@ async function sniffMediaStream() {
   const inp = document.getElementById('urlInp');
   const raw = (inp?.value || '').trim();
   const url = cleanTargetUrl(raw);
-  if (!url) return false;
+  if (!isSafeHttpUrl(url)) return false;
   if (inp && url !== raw) inp.value = url;
 
   // Deduplicate concurrent sniffs for the exact same URL
@@ -2287,7 +2383,7 @@ async function sniffMediaStream() {
   }
 
   showT('info', isAr ? 'ملتقط الوسائط' : 'Media Sniffer', isAr ? 'جارٍ استخراج صيغ البث المتاحة...' : 'Extracting stream formats...');
-  addLog('info', `[EXTRACTOR] Analyzing media: ${url}`);
+  addLog('info', `[EXTRACTOR] Analyzing media: ${redactLogUrl(url)}`);
 
   _sniffInFlightUrl = url;
   const runSniff = (async () => {
@@ -2507,7 +2603,7 @@ async function sniffPlaylist() {
   const inp = document.getElementById('urlInp');
   const raw = (inp?.value || '').trim();
   const url = cleanTargetUrl(raw);
-  if (!url) return false;
+  if (!isSafeHttpUrl(url)) return false;
 
   const isAr = curLang === 'ar';
   const btn = document.getElementById('extractPlaylistBtn');
@@ -2518,7 +2614,7 @@ async function sniffPlaylist() {
   }
 
   showT('info', isAr ? 'سحب قائمة التشغيل' : 'Playlist Extractor', isAr ? 'جارٍ استخراج عناصر القائمة عبر المحرك...' : 'Extracting playlist entries via engine...');
-  addLog('info', `[PLAYLIST] Extracting: ${url}`);
+  addLog('info', `[PLAYLIST] Extracting: ${redactLogUrl(url)}`);
 
   if (hasTauriIPC()) {
     try {
@@ -2618,9 +2714,9 @@ function renderPlaylistItems(entries) {
 
     const thumbDiv = document.createElement('div');
     thumbDiv.className = 'w-14 h-9 rounded bg-surface-container-highest overflow-hidden flex-shrink-0 flex items-center justify-center';
-    if (item.thumbnail) {
+    if (item.thumbnail && /^https?:\/\//i.test(String(item.thumbnail).trim())) {
       const img = document.createElement('img');
-      img.src = item.thumbnail;
+      img.src = String(item.thumbnail).trim();
       img.className = 'w-full h-full object-cover';
       img.onerror = () => { img.remove(); thumbDiv.innerHTML = '<span class="material-symbols-outlined text-[16px] text-on-surface-variant">movie</span>'; };
       thumbDiv.appendChild(img);
@@ -2876,9 +2972,10 @@ async function startDL() {
       }
 
       if (selectedFormat === 'best' || !selectedFormat) {
-        const firstDirect = currentExtractedInfo.formats?.find(f => f.url && /^https?:\/\//i.test(f.url));
-        if (firstDirect) {
-          downloadUrl = firstDirect.url;
+        // Only bypass yt-dlp with a raw format URL when there's a single direct stream (never pick a video-only DASH track!)
+        const fmts = currentExtractedInfo.formats || [];
+        if (fmts.length === 1 && fmts[0].url && /^https?:\/\//i.test(fmts[0].url)) {
+          downloadUrl = fmts[0].url;
         }
       } else {
         const chosenFmt = currentExtractedInfo.formats?.find(f => (f.format_id === selectedFormat || f.url === selectedFormat));
@@ -3122,6 +3219,7 @@ async function performDeleteDL(id, deleteFile = true) {
   const fname = dl.filename || dl.name || null;
 
   dl._userPausedAt = Date.now();
+  _markTaskDeleted(id);
   dls = dls.filter(d => String(d.id) !== String(id));
   if (typeof currentIdmTaskId !== 'undefined' && String(currentIdmTaskId) === String(id)) {
     if (typeof hideIdmModal === 'function') hideIdmModal();
@@ -3347,49 +3445,68 @@ function showRowCtxMenu(ev, id) {
   if (!dl || !menu) return;
 
   const isAr = (curLang === 'ar');
-  const safeId = String(dl.id).replace(/'/g, "\\'");
+  const taskIdStr = String(dl.id);
   const isAct = dl.status === 'downloading';
   const isComp = dl.status === 'complete';
   const isPsd = dl.status === 'paused';
   const isQ = dl.status === 'queued';
   const isErr = dl.status === 'error' || dl.status === 'failed';
 
-  const item = (icon, label, cls, onclickStr) =>
-    `<button type="button" class="w-full flex items-center gap-2.5 px-3 py-1.5 ${isAr ? 'text-right' : 'text-left'} ${cls} hover:bg-surface-container-highest transition-colors" onclick="hideRowCtxMenu(); ${onclickStr}">
-       <span class="material-symbols-outlined text-[16px]">${icon}</span>
-       <span class="truncate">${label}</span>
-     </button>`;
+  // Build context menu via safe DOM APIs (zero innerHTML / inline JS string interpolation)
+  menu.textContent = '';
+  let itemCount = 0;
+  const addItem = (icon, label, cls, onClickFn) => {
+    itemCount++;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `w-full flex items-center gap-2.5 px-3 py-1.5 rtl-keep-align ${isAr ? 'text-right' : 'text-left'} ${cls} hover:bg-surface-container-highest transition-colors`;
+    const icoEl = document.createElement('span');
+    icoEl.className = 'material-symbols-outlined text-[16px]';
+    icoEl.textContent = icon;
+    const lblEl = document.createElement('span');
+    lblEl.className = 'truncate';
+    lblEl.textContent = label;
+    btn.appendChild(icoEl);
+    btn.appendChild(lblEl);
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      hideRowCtxMenu();
+      onClickFn();
+    });
+    menu.appendChild(btn);
+  };
 
-  const parts = [];
   if (isAct) {
-    parts.push(item('pause', isAr ? 'إيقاف مؤقت' : 'Pause', 'text-amber-400', `pauseDL('${safeId}')`));
+    addItem('pause', isAr ? 'إيقاف مؤقت' : 'Pause', 'text-amber-400', () => pauseDL(taskIdStr));
   }
   if (isPsd || isQ || isErr) {
-    parts.push(item('play_arrow', isAr ? (isErr ? 'إعادة المحاولة' : 'استئناف') : (isErr ? 'Retry' : 'Resume'), 'text-primary', `resumeDL('${safeId}')`));
+    addItem('play_arrow', isAr ? (isErr ? 'إعادة المحاولة' : 'استئناف') : (isErr ? 'Retry' : 'Resume'), 'text-primary', () => resumeDL(taskIdStr));
   }
   if (isPsd || isErr) {
-    parts.push(item('link', isAr ? 'تحديث رابط التحميل' : 'Refresh Link', 'text-cyan-400', `openRefreshLinkModal('${safeId}')`));
+    addItem('link', isAr ? 'تحديث رابط التحميل' : 'Refresh Link', 'text-cyan-400', () => openRefreshLinkModal(taskIdStr));
   }
   if (isComp) {
-    parts.push(item('launch', isAr ? 'فتح الملف' : 'Open File', 'text-emerald-400', `openFileById('${safeId}')`));
+    addItem('launch', isAr ? 'فتح الملف' : 'Open File', 'text-emerald-400', () => openFileById(taskIdStr));
     if (/\.(zip|tar|tgz|tar\.gz|gz)$/i.test(dl.filename || dl.destination || '')) {
-      parts.push(item('folder_zip', isAr ? 'فك ضغط الأرشيف' : 'Extract Archive', 'text-cyan-400', `extractArchiveById('${safeId}')`));
+      addItem('folder_zip', isAr ? 'فك ضغط الأرشيف' : 'Extract Archive', 'text-cyan-400', () => extractArchiveById(taskIdStr));
     }
   }
-  parts.push(item('folder_open', isAr ? 'فتح المجلد في Explorer' : 'Open Folder', 'text-on-surface', `openFolder('${safeId}')`));
+  addItem('folder_open', isAr ? 'فتح المجلد في Explorer' : 'Open Folder', 'text-on-surface', () => openFolder(taskIdStr));
   if (dl.url) {
-    parts.push(item('content_copy', isAr ? 'نسخ رابط التحميل' : 'Copy Download URL', 'text-on-surface-variant', `copyTaskUrl('${safeId}')`));
+    addItem('content_copy', isAr ? 'نسخ رابط التحميل' : 'Copy Download URL', 'text-on-surface-variant', () => copyTaskUrl(taskIdStr));
   }
-  parts.push(`<div class="my-1 border-t border-outline-variant/50"></div>`);
-  parts.push(item('remove_circle_outline', isAr ? 'إزالة من القائمة فقط' : 'Remove from List Only', 'text-on-surface-variant', `performDeleteDL('${safeId}', false)`));
-  parts.push(item('delete_forever', isAr ? 'حذف الملف والمهمة' : 'Delete File & Task', 'text-red-400', `performDeleteDL('${safeId}', true)`));
+  const sep = document.createElement('div');
+  sep.className = 'my-1 border-t border-outline-variant/50';
+  menu.appendChild(sep);
+  itemCount++;
+  addItem('remove_circle_outline', isAr ? 'إزالة من القائمة فقط' : 'Remove from List Only', 'text-on-surface-variant', () => performDeleteDL(taskIdStr, false));
+  addItem('delete_forever', isAr ? 'حذف الملف والمهمة' : 'Delete File & Task', 'text-red-400', () => performDeleteDL(taskIdStr, true));
 
-  menu.innerHTML = parts.join('');
   menu.classList.remove('hidden');
 
   const pad = 12;
   const mw = 230;
-  const mh = Math.min(340, parts.length * 34 + 16);
+  const mh = Math.min(340, itemCount * 34 + 16);
   const x = Math.min((ev?.clientX || 120), window.innerWidth - mw - pad);
   const y = Math.min((ev?.clientY || 120), window.innerHeight - mh - pad);
   menu.style.left = Math.max(pad, x) + 'px';
@@ -3453,7 +3570,12 @@ async function submitRefreshLink() {
   if (!curRefTaskId) return;
   const dl = dls.find(d => String(d.id) === String(curRefTaskId));
   const newInp = document.getElementById('refModalNewInp');
-  const newUrl = newInp ? newInp.value.trim() : '';
+  const rawNewUrl = newInp ? newInp.value.trim() : '';
+  const newUrl = rawNewUrl ? cleanTargetUrl(rawNewUrl) : '';
+  if (newUrl && !isSafeHttpUrl(newUrl)) {
+    showT('error', curLang === 'ar' ? 'رابط غير صالح' : 'Invalid URL', curLang === 'ar' ? 'يُسمح فقط بروابط HTTP أو HTTPS.' : 'Only valid HTTP or HTTPS links are supported.');
+    return;
+  }
   const btnSub = document.getElementById('refModalBtnSubmit');
 
   if (btnSub) {
@@ -3462,6 +3584,7 @@ async function submitRefreshLink() {
   }
 
   try {
+    let appliedUrl = newUrl;
     if (hasTauriIPC()) {
       const freshUrl = await tauriCall('refresh_task_link', {
         taskId: String(curRefTaskId),
@@ -3471,11 +3594,15 @@ async function submitRefreshLink() {
         originalUrl: dl?.url,
         original_url: dl?.url,
       });
-      if (dl && freshUrl) {
-        dl.url = freshUrl;
-      }
-    } else if (dl && newUrl) {
-      dl.url = newUrl;
+      if (freshUrl) appliedUrl = freshUrl;
+    }
+    if (dl && appliedUrl) {
+      dl.url = appliedUrl;
+      try {
+        const parsed = new URL(appliedUrl);
+        dl.server = parsed.host || dl.server;
+        dl.protocol = parsed.protocol === 'https:' ? 'HTTPS' : 'HTTP';
+      } catch (e) {}
     }
 
     const tId = curRefTaskId;
@@ -3907,6 +4034,7 @@ function clearDone() {
   const prevLen = dls.length;
   // Clear only completed & cancelled tasks — preserve failed/error tasks so users can inspect or retry them
   const toRemove = dls.filter(d => d.status === 'complete' || d.status === 'cancelled');
+  toRemove.forEach(d => _markTaskDeleted(d.id));
   dls = dls.filter(d => d.status !== 'complete' && d.status !== 'cancelled');
   const removed = prevLen - dls.length;
 
@@ -4139,6 +4267,9 @@ function renderDLs() {
     const stLbl = isAct ? `${pct}%` : isComp ? (isAr ? 'مكتمل' : 'Done') : isPsd ? (isAr ? 'مؤقت' : 'Paused') : isErr ? (isAr ? 'فشل' : 'Failed') : (isAr ? 'بالانتظار' : 'Queued');
 
     const safeId = escapeHtml(d.id);
+    const allowedStatuses = new Set(['downloading', 'complete', 'paused', 'queued', 'error', 'failed', 'cancelled']);
+    const safeStatus = allowedStatuses.has(d.status) ? d.status : 'queued';
+    const safeConns = Number.isFinite(Number(d.connections)) && Number(d.connections) > 0 ? Math.min(64, Math.floor(Number(d.connections))) : 16;
     const safeName = escapeHtml(d.filename || d.name);
     const safeIcon = escapeHtml(d.icon || 'download');
     const safeServer = escapeHtml(d.server || 'cdn.server.net');
@@ -4146,20 +4277,20 @@ function renderDLs() {
     const safeDest = escapeHtml(d.destination || savePth);
     const safeCat = escapeHtml(d.category || 'General');
     const catMapAr = { Videos: 'فيديو', Music: 'صوتيات', Documents: 'مستندات', Archives: 'ملفات مضغوطة', Programs: 'برامج وتطبيقات', General: 'عام', Other: 'أخرى' };
-    const catDisplay = isAr ? (catMapAr[d.category] || safeCat) : safeCat;
+    const catDisplay = isAr ? (Object.prototype.hasOwnProperty.call(catMapAr, d.category) ? catMapAr[d.category] : safeCat) : safeCat;
     const safePri = escapeHtml(d.priority || 'High');
     const priDisplay = safePri === 'High' ? (isAr ? 'عالية' : 'High') : (isAr ? 'عادية' : 'Low');
     const displayTotal = d.total_bytes > 0 ? Math.max(d.downloaded_bytes, d.total_bytes) : 0;
     const szLabel = displayTotal > 0
       ? `${fmtSz(Math.min(d.downloaded_bytes, displayTotal))} / ${fmtSz(displayTotal)}`
       : (d.downloaded_bytes > 0 ? fmtSz(d.downloaded_bytes) : (isAct ? (isAr ? 'جارٍ التحضير...' : 'Preparing...') : '--'));
-    const connLabel = (d.connections === 1 && (d.category === 'Videos' || d.category === 'Music'))
+    const connLabel = (safeConns === 1 && (d.category === 'Videos' || d.category === 'Music'))
       ? (isAr ? 'محرك البث' : 'Stream Engine')
-      : `${d.connections || 16} ${isAr ? 'اتصال' : 'conns'}`;
+      : `${safeConns} ${isAr ? 'اتصال' : 'conns'}`;
 
     return `
-    <div id="dlrow-${safeId}" data-status="${d.status}" class="dl-row bg-surface-container border border-outline-variant/60 rounded overflow-hidden" oncontextmenu="showRowCtxMenu(event, '${safeId}')">
-      <div class="flex items-center gap-4 px-4 py-3 cursor-pointer select-none" onclick="handleRowClick(event, '${safeId}')" ondblclick="handleRowDblClick(event, '${safeId}')" title="${isComp ? (isAr ? 'انقر مرتين لفتح الملف، أو انقر مرة لعرض التفاصيل' : 'Double-click to open file, click for details') : (isAr ? 'انقر لعرض نافذة التقدم المباشرة (مثل IDM)' : 'Click to view IDM progress dialog')}">
+    <div id="dlrow-${safeId}" data-row-id="${safeId}" data-status="${safeStatus}" class="dl-row bg-surface-container border border-outline-variant/60 rounded overflow-hidden">
+      <div class="dl-row-main flex items-center gap-4 px-4 py-3 cursor-pointer select-none" data-row-id="${safeId}" title="${isComp ? (isAr ? 'انقر مرتين لفتح الملف، أو انقر مرة لعرض التفاصيل' : 'Double-click to open file, click for details') : (isAr ? 'انقر لعرض نافذة التقدم المباشرة (مثل IDM)' : 'Click to view IDM progress dialog')}">
         <div class="w-9 h-9 rounded bg-surface-container-highest flex items-center justify-center flex-shrink-0 border border-outline-variant">
           <span class="material-symbols-outlined text-primary-container text-[20px]">${safeIcon}</span>
         </div>
@@ -4182,13 +4313,13 @@ function renderDLs() {
           <div class="text-[10px] text-on-surface-variant/70" style="font-family:'JetBrains Mono'">${priDisplay}</div>
         </div>
         <div class="w-40 flex items-center justify-end gap-1 flex-shrink-0">
-          ${isAct ? `<button class="p-1.5 text-on-surface-variant hover:text-amber-400 rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'إيقاف مؤقت' : 'Pause'}" onclick="event.stopPropagation(); pauseDL('${safeId}')" data-act="pause-dl" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">pause</span></button>` : ''}
-          ${isPsd || isQ || isErr ? `<button class="p-1.5 text-on-surface-variant hover:text-primary rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? (isErr ? 'إعادة المحاولة' : 'استئناف') : (isErr ? 'Retry' : 'Resume')}" onclick="event.stopPropagation(); resumeDL('${safeId}')" data-act="resume-dl" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">play_arrow</span></button>` : ''}
-          ${(isPsd || isErr) ? `<button class="p-1.5 text-on-surface-variant hover:text-cyan-400 rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'تحديث رابط التحميل' : 'Refresh Link'}" onclick="event.stopPropagation(); openRefreshLinkModal('${safeId}')" data-act="refresh-link" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">link</span></button>` : ''}
-          ${isComp ? `<button class="p-1.5 text-on-surface-variant hover:text-emerald-400 rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'فتح الملف' : 'Open File'}" onclick="event.stopPropagation(); openFileById('${safeId}')" data-act="open-file" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">launch</span></button>` : ''}
-          <button class="p-1.5 text-on-surface-variant hover:text-primary rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'فتح المجلد' : 'Open Folder'}" onclick="event.stopPropagation(); openFolder('${safeId}')" data-act="open-folder" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">folder_open</span></button>
-          <button class="p-1.5 text-on-surface-variant hover:text-red-400 rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'حذف المهمة والملف' : 'Delete Task & File'}" onclick="event.stopPropagation(); cancelDL('${safeId}')" data-act="cancel-dl" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">close</span></button>
-          <button class="p-1 text-on-surface-variant rounded hover:text-primary active:scale-95 transition-all" onclick="event.stopPropagation(); togDet('${safeId}')" title="${isAr ? 'التفاصيل' : 'Details'}"><span class="material-symbols-outlined text-[16px] text-on-surface-variant transition-transform" id="chev-${safeId}" style="${d.expanded ? 'transform:rotate(180deg)' : ''}">expand_more</span></button>
+          ${isAct ? `<button type="button" class="p-1.5 text-on-surface-variant hover:text-amber-400 rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'إيقاف مؤقت' : 'Pause'}" data-act="pause-dl" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">pause</span></button>` : ''}
+          ${isPsd || isQ || isErr ? `<button type="button" class="p-1.5 text-on-surface-variant hover:text-primary rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? (isErr ? 'إعادة المحاولة' : 'استئناف') : (isErr ? 'Retry' : 'Resume')}" data-act="resume-dl" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">play_arrow</span></button>` : ''}
+          ${(isPsd || isErr) ? `<button type="button" class="p-1.5 text-on-surface-variant hover:text-cyan-400 rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'تحديث رابط التحميل' : 'Refresh Link'}" data-act="refresh-link" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">link</span></button>` : ''}
+          ${isComp ? `<button type="button" class="p-1.5 text-on-surface-variant hover:text-emerald-400 rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'فتح الملف' : 'Open File'}" data-act="open-file" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">launch</span></button>` : ''}
+          <button type="button" class="p-1.5 text-on-surface-variant hover:text-primary rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'فتح المجلد' : 'Open Folder'}" data-act="open-folder" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">folder_open</span></button>
+          <button type="button" class="p-1.5 text-on-surface-variant hover:text-red-400 rounded hover:bg-surface-container-highest active:scale-95 transition-all" title="${isAr ? 'حذف المهمة والملف' : 'Delete Task & File'}" data-act="cancel-dl" data-id="${safeId}"><span class="material-symbols-outlined text-[18px]">close</span></button>
+          <button type="button" class="p-1 text-on-surface-variant rounded hover:text-primary active:scale-95 transition-all" data-act="tog-det" data-id="${safeId}" title="${isAr ? 'التفاصيل' : 'Details'}"><span class="material-symbols-outlined text-[16px] text-on-surface-variant transition-transform" id="chev-${safeId}" style="${d.expanded ? 'transform:rotate(180deg)' : ''}">expand_more</span></button>
         </div>
       </div>
       <div id="det-${safeId}" class="det-panel ${d.expanded ? 'open' : ''} grid-cols-4 gap-4 p-4 text-[12px]" style="font-family:'JetBrains Mono'">
@@ -4196,14 +4327,54 @@ function renderDLs() {
         <div class="space-y-1"><div class="text-on-surface-variant text-[10px] uppercase">${isAr ? 'مسار الحفظ' : 'Save Path'}</div><div class="text-on-surface truncate" title="${safeDest}">${safeDest}</div><div class="text-on-surface-variant text-[11px]">${isAr ? 'الفئة' : 'Category'}: ${catDisplay}</div></div>
         <div class="space-y-1">
           <div class="text-on-surface-variant text-[10px] uppercase">${isAr ? 'المسارات / الأولوية' : 'Streams / Priority'}</div>
-          <div class="text-on-surface">${(d.connections === 1 && (d.category === 'Videos' || d.category === 'Music')) ? (isAr ? 'محرك استخراج ودمج البث' : 'Media Stream Extractor') : `${d.connections || 1} ${isAr ? 'اتصالات متوازية' : 'parallel connections'}`}</div>
-          ${(isPsd || isErr) ? `<div class="pt-1"><button onclick="event.stopPropagation(); openRefreshLinkModal('${safeId}')" class="px-2 py-0.5 bg-primary-container/20 hover:bg-primary-container/30 border border-primary-container/40 rounded text-[11px] text-primary flex items-center gap-1 font-sans"><span class="material-symbols-outlined text-[13px]">autorenew</span><span>${isAr ? 'تحديث الرابط المنتهي' : 'Refresh Expired Link'}</span></button></div>` : `<div class="text-primary-container text-[11px]">${isAr ? 'الأولوية' : 'Priority'}: ${priDisplay}</div>`}
+          <div class="text-on-surface">${(safeConns === 1 && (d.category === 'Videos' || d.category === 'Music')) ? (isAr ? 'محرك استخراج ودمج البث' : 'Media Stream Extractor') : `${safeConns} ${isAr ? 'اتصالات متوازية' : 'parallel connections'}`}</div>
+          ${(isPsd || isErr) ? `<div class="pt-1"><button type="button" data-act="refresh-link" data-id="${safeId}" class="px-2 py-0.5 bg-primary-container/20 hover:bg-primary-container/30 border border-primary-container/40 rounded text-[11px] text-primary flex items-center gap-1 font-sans"><span class="material-symbols-outlined text-[13px]">autorenew</span><span>${isAr ? 'تحديث الرابط المنتهي' : 'Refresh Expired Link'}</span></button></div>` : `<div class="text-primary-container text-[11px]">${isAr ? 'الأولوية' : 'Priority'}: ${priDisplay}</div>`}
         </div>
         <div class="space-y-1"><div class="text-on-surface-variant text-[10px] uppercase">${isAr ? 'استهلاك الباندويث (10 ثوانٍ)' : '10s Bandwidth History'}</div><div id="dlbwh-${safeId}" class="flex items-end gap-0.5 h-7 pt-1">${(d.bwH || []).map(v => `<div style="height:${Math.max(3, Math.min(100, (v / 8) * 100))}%" class="flex-1 bg-primary-container/50 rounded-sm"></div>`).join('')}</div></div>
       </div>
     </div>`;
   }).join('');
 }
+
+// Delegated event handlers on #dlList (eliminates all inline JS string interpolation / DOM XSS)
+(function bindDownloadListDelegation() {
+  const listEl = document.getElementById('dlList');
+  if (!listEl || listEl.dataset.delegated) return;
+  listEl.dataset.delegated = '1';
+  listEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-act][data-id]');
+    if (btn) {
+      e.stopPropagation();
+      const id = btn.dataset.id;
+      const act = btn.dataset.act;
+      if (act === 'pause-dl') pauseDL(id);
+      else if (act === 'resume-dl') resumeDL(id);
+      else if (act === 'refresh-link') openRefreshLinkModal(id);
+      else if (act === 'open-file') openFileById(id);
+      else if (act === 'open-folder') openFolder(id);
+      else if (act === 'cancel-dl') cancelDL(id);
+      else if (act === 'tog-det') togDet(id);
+      return;
+    }
+    const rowMain = e.target.closest('.dl-row-main[data-row-id]');
+    if (rowMain) {
+      handleRowClick(e, rowMain.dataset.rowId);
+    }
+  });
+  listEl.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button[data-act]')) return;
+    const rowMain = e.target.closest('.dl-row-main[data-row-id]');
+    if (rowMain) {
+      handleRowDblClick(e, rowMain.dataset.rowId);
+    }
+  });
+  listEl.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.dl-row[data-row-id]');
+    if (row) {
+      showRowCtxMenu(e, row.dataset.rowId);
+    }
+  });
+})();
 
 // ════════ UI STATS & BADGES ════════
 function updStats() {
@@ -4478,18 +4649,27 @@ function cleanTargetUrl(raw) {
   const mdMatch = clean.match(/\[.*?\]\((https?:\/\/[^\s\)]+)\)/i);
   if (mdMatch) clean = mdMatch[1].trim();
   else {
-    // 2. Text containing URL
-    const urlMatch = clean.match(/https?:\/\/[^\s"'>\)]+/i);
-    if (urlMatch) clean = urlMatch[0].trim();
+    // 2. Text containing URL (preserves balanced parentheses like `setup_(x64).exe`)
+    const urlMatch = clean.match(/https?:\/\/[^\s"'<>]+/i);
+    if (urlMatch) {
+      clean = urlMatch[0].trim();
+      while (clean.endsWith(')')) {
+        const opens = (clean.match(/\(/g) || []).length;
+        const closes = (clean.match(/\)/g) || []).length;
+        if (closes > opens) clean = clean.slice(0, -1);
+        else break;
+      }
+      if (clean.endsWith(']')) clean = clean.slice(0, -1);
+    }
   }
 
-  // 3. Guard against accidental double-pasted concatenated URLs (e.g. "...&start_radio=1https://...")
+  // 3. Guard against accidental double-pasted concatenated URLs while preserving `=https://` and `/https://` (Wayback)
   const rest = clean.slice(8);
   const secondMatch = rest.match(/https?:\/\//i);
   if (secondMatch && secondMatch.index !== undefined) {
     const cutIdx = 8 + secondMatch.index;
     const prevChar = clean[cutIdx - 1];
-    if (prevChar !== '=') {
+    if (prevChar !== '=' && prevChar !== '/') {
       clean = clean.slice(0, cutIdx);
     }
   }
@@ -4497,74 +4677,37 @@ function cleanTargetUrl(raw) {
   return clean;
 }
 
+const VIDEO_PLATFORM_DOMAINS = [
+  'youtube.com', 'youtu.be', 'youtube-nocookie.com',
+  'tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com',
+  'vimeo.com', 'twitter.com', 'x.com',
+  'instagram.com', 'instagr.am',
+  'facebook.com', 'fb.watch', 'fb.gg',
+  'dailymotion.com', 'dai.ly',
+  'bilibili.com', 'b23.tv',
+  'twitch.tv', 'reddit.com', 'v.redd.it',
+  'kick.com', 'rumble.com', 'odysee.com', 'lbry.tv', 'bitchute.com',
+  'rutube.ru', 'ok.ru', 'odnoklassniki.ru', 'vk.com', 'vk.video', 'coub.com', 'nimo.tv',
+  'soundcloud.com', 'bandcamp.com', 'audiomack.com', 'mixcloud.com',
+  'ted.com', 'cnn.com', 'bbc.co.uk', 'bbc.com', 'aljazeera.com', 'aljazeera.net',
+  'nicovideo.jp', 'nico.ms', 'weibo.com', 'iqiyi.com', 'youku.com', 'v.qq.com', 'mgtv.com',
+  'shahid.mbc.net', 'shahid.net', 'cinemana.shabakaty.com', 'anghami.com',
+  'streamable.com', 'vidio.com', 'loom.com', 'clipchamp.com',
+  'streamtape.com', 'streamlare.com', 'doodstream.com', 'dood.watch', 'dood.to', 'dood.la', 'dood.so', 'dood.ws',
+  'vidoza.net', 'mp4upload.com', 'mixdrop.co', 'mixdrop.to',
+  'espn.com', 'mlb.com', 'pinterest.com', 'pin.it', 'tumblr.com',
+  'imgur.com', '9gag.com', 'linkedin.com', 'snapchat.com', 'threads.net'
+];
+
 function isVideoPlatformUrl(url) {
   if (!url) return false;
-  const u = cleanTargetUrl(url).toLowerCase();
-  return (
-    // --- Major Video Platforms ---
-    u.includes('youtube.com') || u.includes('youtu.be') || u.includes('youtube-nocookie.com')
-    || u.includes('tiktok.com')
-    || u.includes('vimeo.com') || u.includes('player.vimeo.com')
-    || u.includes('twitter.com') || u.includes('x.com')
-    || u.includes('instagram.com') || u.includes('instagr.am')
-    || u.includes('facebook.com') || u.includes('fb.watch') || u.includes('fb.gg')
-    || u.includes('dailymotion.com') || u.includes('dai.ly')
-    || u.includes('bilibili.com') || u.includes('b23.tv')
-    || u.includes('twitch.tv') || u.includes('clips.twitch.tv')
-    || u.includes('reddit.com') || u.includes('v.redd.it')
-    // --- Streaming & Live ---
-    || u.includes('kick.com')
-    || u.includes('rumble.com')
-    || u.includes('odysee.com') || u.includes('lbry.tv')
-    || u.includes('bitchute.com')
-    || u.includes('rutube.ru')
-    || u.includes('ok.ru') || u.includes('odnoklassniki.ru')
-    || u.includes('vk.com') || u.includes('vk.video')
-    || u.includes('coub.com')
-    || u.includes('nimo.tv')
-    // --- Audio Platforms ---
-    || u.includes('soundcloud.com')
-    || u.includes('bandcamp.com')
-    || u.includes('audiomack.com')
-    || u.includes('mixcloud.com')
-    // --- News & Education ---
-    || u.includes('ted.com')
-    || u.includes('cnn.com')
-    || u.includes('bbc.co.uk') || u.includes('bbc.com')
-    || u.includes('aljazeera.com') || u.includes('aljazeera.net')
-    // --- Asian Platforms ---
-    || u.includes('nicovideo.jp') || u.includes('nico.ms')
-    || u.includes('weibo.com')
-    || u.includes('iqiyi.com')
-    || u.includes('youku.com')
-    || u.includes('v.qq.com')
-    || u.includes('mgtv.com')
-    // --- Arab Platforms ---
-    || u.includes('shahid.mbc.net') || u.includes('shahid.net')
-    || u.includes('cinemana.shabakaty.com')
-    || u.includes('anghami.com')
-    // --- File/Video Hosting ---
-    || u.includes('streamable.com')
-    || u.includes('vidio.com')
-    || u.includes('loom.com')
-    || u.includes('clipchamp.com')
-    || u.includes('streamtape.com') || u.includes('streamlare.com')
-    || u.includes('doodstream.com') || u.includes('dood.')
-    || u.includes('vidoza.net')
-    || u.includes('mp4upload.com')
-    || u.includes('mixdrop.co') || u.includes('mixdrop.to')
-    // --- Sports ---
-    || u.includes('espn.com')
-    || u.includes('mlb.com')
-    // --- Misc Popular ---
-    || u.includes('pinterest.com') || u.includes('pin.it')
-    || u.includes('tumblr.com')
-    || u.includes('imgur.com')
-    || u.includes('9gag.com')
-    || u.includes('linkedin.com')
-    || u.includes('snapchat.com')
-    || u.includes('threads.net')
-  );
+  const cleaned = cleanTargetUrl(url);
+  let parsed;
+  try { parsed = new URL(cleaned); } catch (e) { return false; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const host = (parsed.hostname || '').toLowerCase();
+  if (!host) return false;
+  return VIDEO_PLATFORM_DOMAINS.some(d => host === d || host.endsWith('.' + d));
 }
 
 function isLikelyDirectFile(nameOrUrl) {
@@ -4572,13 +4715,13 @@ function isLikelyDirectFile(nameOrUrl) {
   const u = String(nameOrUrl).toLowerCase().trim();
   const path = u.split('#')[0].split('?')[0];
   const directExts = [
-    '.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz',
-    '.exe', '.msi', '.dmg', '.deb', '.rpm', '.appimage',
-    '.iso', '.img',
+    '.zip', '.rar', '.7z', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.zst', '.lz4', '.iso', '.img',
+    '.exe', '.msi', '.msix', '.appx', '.dmg', '.pkg', '.deb', '.rpm', '.appimage',
+    '.apk', '.xapk', '.ipa', '.aab', '.jar', '.whl', '.vsix', '.bin', '.dat', '.cab',
     '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
-    '.apk', '.ipa', '.aab',
-    '.torrent',
-    '.bin', '.dat', '.cab'
+    '.odt', '.ods', '.odp', '.rtf', '.txt', '.csv', '.epub', '.mobi',
+    '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.bmp', '.ico', '.avif', '.tif', '.tiff', '.psd', '.ai', '.eps',
+    '.ttf', '.otf', '.woff2', '.torrent'
   ];
   return directExts.some(ext => path.endsWith(ext));
 }
@@ -6094,13 +6237,13 @@ function dismissAppUpdateBanner() {
 window.dismissAppUpdateBanner = dismissAppUpdateBanner;
 
 async function openUpdateReleaseNotes() {
-  const url = (pendingAppUpdate && pendingAppUpdate.release_url)
-    ? pendingAppUpdate.release_url
-    : 'https://github.com/pengener-crypto/SuperIDM/releases/latest';
+  const fallbackUrl = 'https://github.com/pengener-crypto/SuperIDM/releases/latest';
+  const rawUrl = (pendingAppUpdate && pendingAppUpdate.release_url) ? pendingAppUpdate.release_url : fallbackUrl;
+  const url = isSafeHttpUrl(rawUrl) ? rawUrl : fallbackUrl;
   if (hasTauriIPC()) {
-    try { await tauriCall('open_external_url', { url }); } catch (e) { window.open(url, '_blank'); }
+    try { await tauriCall('open_external_url', { url }); } catch (e) { window.open(url, '_blank', 'noopener,noreferrer'); }
   } else {
-    window.open(url, '_blank');
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 }
 window.openUpdateReleaseNotes = openUpdateReleaseNotes;
@@ -6120,7 +6263,10 @@ async function installAppUpdate() {
     return;
   }
 
-  if (!hasTauriIPC() || !info.download_url) return;
+  const targetUpdateUrl = (info.install_channel === 'portable' && info.portable_url)
+    ? info.portable_url
+    : info.download_url;
+  if (!hasTauriIPC() || !targetUpdateUrl) return;
 
   isInstallingAppUpdate = true;
   const bannerBtn = document.getElementById('btnBannerInstallUpdate');
@@ -6128,23 +6274,25 @@ async function installAppUpdate() {
   const txtInstall = document.getElementById('txtBannerInstallUpdate');
   const icoInstall = document.getElementById('icoBannerInstallUpdate');
   const wrap = document.getElementById('appUpdateProgressWrap');
+  const bar = document.getElementById('appUpdateProgressBar');
   if (bannerBtn) bannerBtn.disabled = true;
   if (setBtn) setBtn.disabled = true;
   if (wrap) wrap.classList.remove('hidden');
+  if (bar) bar.style.width = '0%';
   if (icoInstall) { icoInstall.textContent = 'sync'; icoInstall.classList.add('animate-spin'); }
   if (txtInstall) txtInstall.textContent = isAr ? 'جارٍ التنزيل...' : 'Downloading...';
 
-  addLog('info', `[UPDATE] Downloading official installer v${info.latest_version}...`);
+  addLog('info', `[UPDATE] Downloading official release v${info.latest_version}...`);
   try {
     const savedPath = await tauriCall('download_and_launch_update', {
-      url: info.download_url,
+      url: targetUpdateUrl,
       version: info.latest_version
     });
-    addLog('success', `[UPDATE] Installer launched: ${savedPath}`);
+    addLog('success', `[UPDATE] Update launched: ${savedPath}`);
     showT(
       'success',
-      isAr ? `تم تشغيل مثبّت v${info.latest_version}` : `Installer v${info.latest_version} Launched`,
-      isAr ? 'اتبع خطوات المثبّت لإكمال التحديث بنجاح.' : 'Follow the setup wizard to finish upgrading SuperIDM.'
+      isAr ? `تم تشغيل التحديث v${info.latest_version}` : `Update v${info.latest_version} Launched`,
+      isAr ? 'اتبع خطوات المثبّت لإكمال التحديث بنجاح.' : 'Follow the wizard to finish upgrading SuperIDM.'
     );
   } catch (e) {
     addLog('error', `[UPDATE ERROR] ${e}`);
@@ -6153,12 +6301,14 @@ async function installAppUpdate() {
       isAr ? 'تعذر التنزيل المباشر للتحديث' : 'Direct Update Download Failed',
       isAr ? `${humanizeDownloadError(e)} — جارٍ فتح رابط التحميل في المتصفح...` : `${humanizeDownloadError(e)} — opening browser fallback...`
     );
-    await tauriCall('open_external_url', { url: info.download_url }).catch(() => {});
+    await tauriCall('open_external_url', { url: targetUpdateUrl }).catch(() => {});
   } finally {
     isInstallingAppUpdate = false;
     if (bannerBtn) bannerBtn.disabled = false;
     if (setBtn) setBtn.disabled = false;
     if (icoInstall) { icoInstall.textContent = 'download'; icoInstall.classList.remove('animate-spin'); }
+    if (wrap) wrap.classList.add('hidden');
+    if (bar) bar.style.width = '0%';
     renderAppUpdateBanner();
   }
 }
@@ -6257,9 +6407,10 @@ async function updateExtractorCore() {
     showT('error', curLang === 'ar' ? 'خطأ في التحديث' : 'Update Error', humanizeDownloadError(e));
     addLog('error', `[EXTRACTOR CORE ERROR] ${e}`);
   } finally {
+    const curT = I18N[curLang] || I18N.ar;
     btn.disabled = false;
     if (ico) ico.classList.remove('animate-spin');
-    if (txt) txt.textContent = t.updateExtractorTxt;
+    if (txt) txt.textContent = curT.updateExtractorTxt;
   }
 }
 window.updateExtractorCore = updateExtractorCore;
@@ -6718,14 +6869,21 @@ function initTauriState() {
     if (!lastEngineStatus) {
       refreshEngineStatusUI();
     }
+    if (tauriInitializedOnce && _initTauriInterval) {
+      clearInterval(_initTauriInterval);
+      _initTauriInterval = null;
+    }
     syncFromBackend();
   }
 }
 
+let _initTauriInterval = null;
 applyI18n();
 initTauriState();
 setTimeout(() => checkAppUpdate(false), 8000);
-setInterval(initTauriState, 1500);
+if (!tauriInitializedOnce) {
+  _initTauriInterval = setInterval(initTauriState, 1500);
+}
 setInterval(syncFromBackend, 600);
 setInterval(localTick, 350);
 setInterval(chkSched, 15000);
@@ -6938,9 +7096,11 @@ async function openFirefoxStorePage() {
 async function openBrowserExtensionsPage(browser) {
   if (hasTauriIPC()) {
     const isAr = (curLang === 'ar');
+    const niceNames = { edge_dev: 'Microsoft Edge', chrome_dev: 'Google Chrome', brave_dev: 'Brave', opera_dev: 'Opera', vivaldi_dev: 'Vivaldi' };
+    const displayBrowser = niceNames[browser] || browser;
     try {
       await tauriCall('launch_browser_extensions', { browser });
-      showT('info', isAr ? 'صفحة الإضافات' : 'Extensions Page', isAr ? `تم فتح صفحة إضافات ${browser}` : `Opened ${browser} extensions page`);
+      showT('info', isAr ? 'صفحة الإضافات' : 'Extensions Page', isAr ? `تم فتح صفحة إضافات ${displayBrowser}` : `Opened ${displayBrowser} extensions page`);
     } catch (e) {
       showT('error', isAr ? 'خطأ' : 'Error', String(e));
     }
@@ -6983,10 +7143,9 @@ async function openExtensionFolder() {
   }
 }
 
-const DEFAULT_BROWSER_EXTS = '3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 DEB DMG DOCX EXE FLAC FLV GZ ISO LZH M4A M4V MKV MOV MP3 MP4 MPG MSI OGG PDF PPTX RAR RPM TAR TORRENT WAV WMA WMV XAPK XLSX ZIP';
-
 function loadBrowserRules() {
-  const exts = localStorage.getItem('superidm_file_extensions') || DEFAULT_BROWSER_EXTS;
+  const savedExts = localStorage.getItem('superidm_file_extensions');
+  const exts = savedExts !== null ? savedExts : DEFAULT_BROWSER_EXTS;
   const excluded = localStorage.getItem('superidm_excluded_domains') || '';
   const extsEl = document.getElementById('stFileExtsInput');
   const exclEl = document.getElementById('stExcludedDomainsInput');
@@ -7159,6 +7318,8 @@ async function cancelScheduledShutdown(silent = false) {
     modal.classList.add('hidden');
     modal.classList.remove('flex');
   }
+  const nowBtn = document.getElementById('btnShutdownNow');
+  if (nowBtn) nowBtn.disabled = false;
   const opt = document.getElementById('shutdownPcOpt');
   if (opt) opt.checked = false;
   const wasActive = shutdownTriggeredForBatch;
@@ -7204,7 +7365,7 @@ async function extractArchiveById(id) {
   if (!hasTauriIPC() || !p) return;
   showT('info', isAr ? 'جارٍ فك الضغط...' : 'Extracting Archive...', dl.filename || dl.name);
   try {
-    const res = await tauriCall('extract_archive', { path: p, filePath: p, file_path: p });
+    const res = await tauriCall('extract_archive', { path: p, filePath: p, file_path: p, filename: dl.filename || dl.name || undefined });
     const cnt = Number(res?.files_count || 0);
     const dir = res?.extracted_dir || '';
     addLog('success', `[EXTRACT] ${dl.filename || dl.name} (${cnt} file(s)) -> ${dir}`);
@@ -7300,7 +7461,7 @@ async function promptDownloadFromBrowser(req) {
   const cat = isAudio ? 'Music' : isVideo ? 'Videos' : (isProg ? 'Programs' : 'Auto');
 
   if (skipPrompt) {
-    addLog('info', `[BROWSER INTERCEPT] Direct start: ${filename || cleanedUrl}`);
+    addLog('info', `[BROWSER INTERCEPT] Direct start: ${filename || redactLogUrl(cleanedUrl)}`);
     await addDL(cleanedUrl, {
       filename: filename || undefined,
       format: isDirect ? undefined : req.format,
@@ -7309,6 +7470,11 @@ async function promptDownloadFromBrowser(req) {
       conn: gMaxConn,
       headers: req.headers || undefined
     });
+    // Drain any remaining queued browser prompts even when skipPrompt is enabled
+    if (Array.isArray(_pendingPromptQueue) && _pendingPromptQueue.length > 0) {
+      const nextReq = _pendingPromptQueue.shift();
+      setTimeout(() => promptDownloadFromBrowser(nextReq), 120);
+    }
   } else {
     // If Add Modal is already open (e.g. "Download All Links"), queue instead of clobbering the current URL
     const addM = document.getElementById('addModal');
@@ -7318,7 +7484,7 @@ async function promptDownloadFromBrowser(req) {
       return;
     }
 
-    addLog('info', `[BROWSER INTERCEPT] Captured link: ${filename || cleanedUrl}`);
+    addLog('info', `[BROWSER INTERCEPT] Captured link: ${filename || redactLogUrl(cleanedUrl)}`);
     _pendingBrowserMeta = {
       url: cleanedUrl,
       filename: filename || undefined,
@@ -7366,6 +7532,21 @@ async function pollRpcDownloads() {
 
 // Poll every 500ms for extension-initiated downloads
 setInterval(pollRpcDownloads, 500);
+
+// Prevent accidental WebView2 navigation on drag-and-drop; capture dropped http(s) URLs into Add Download modal!
+window.addEventListener('dragover', (e) => { e.preventDefault(); });
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  try {
+    const dropped = (e.dataTransfer && (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain'))) || '';
+    const cleaned = cleanTargetUrl(dropped);
+    if (isSafeHttpUrl(cleaned)) {
+      openAddModal(true);
+      const inp = document.getElementById('urlInp');
+      if (inp) { inp.value = cleaned; detectFT(); }
+    }
+  } catch (err) {}
+});
 
 })();
 </script>

@@ -37,6 +37,20 @@
     </div>
   </section>
 
+  <!-- Firefox MV3 Optional Host Permission Banner (shown only if <all_urls> access isn't granted) -->
+  <section id="permBanner" class="perm-banner hidden" role="status" aria-live="polite">
+    <div class="offline-banner-top">
+      <span class="perm-banner-icon" aria-hidden="true">🔓</span>
+      <div class="offline-banner-copy">
+        <div class="offline-banner-title">Website Access Required</div>
+        <div class="offline-banner-desc">Allow SuperIDM to detect videos &amp; downloads on websites you visit.</div>
+      </div>
+    </div>
+    <div class="offline-banner-actions">
+      <button type="button" id="btnGrantHostPerm" class="offline-btn-primary">Grant Website Access</button>
+    </div>
+  </section>
+
   <!-- Navigation Tabs -->
   <nav class="popup-tabs">
     <button class="popup-tab active" id="tabBtnQuick" data-target="tabQuick">

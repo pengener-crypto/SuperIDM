@@ -60,9 +60,15 @@ address (127.0.0.1).
   downloaded files into the destination directory explicitly chosen or approved
   by the user.
 - Web Request / Network Sniffing (Browser Extension): Utilized exclusively in memory
-  to identify direct media stream URLs (e.g., .mp4, .m3u8, .ts) on the active webpage
-  so the user can easily choose to download them. No network headers or request
-  payloads are logged, saved, or transmitted to any external server.
+  to identify direct media stream URLs (e.g., .mp4, .m3u8, .mpd) on the active webpage
+  so the user can choose to download them. No browsing history or telemetry is sent
+  to any external server.
+- Downloads, Context Menus, Scripting & Notifications (Browser Extension): Used to
+  intercept user-initiated downloads, add right-click "Download with SuperIDM", and
+  show local notifications.
+- Cookies (Browser Extension): Read on demand solely for the specific URL the user
+  chooses to download and sent only over local loopback (127.0.0.1) to your own
+  SuperIDM desktop engine (respecting Incognito and Firefox Container isolation).
 - Tabs & Storage (Browser Extension): Used to detect video page titles for proper
   file naming and to save the user's extension preferences locally.
 
@@ -144,6 +150,6 @@ your full acceptance of the updated terms.
 --------------------------------------------------------------------------------
 
 - Developer / Publisher: Kutha SoftWorks
-- Project Repository: https://github.com/kutha-softworks/SuperIDM
+- Project Repository: https://github.com/pengener-crypto/SuperIDM
 - Support / Inquiries: support@kuthasoftworks.com
 ================================================================================

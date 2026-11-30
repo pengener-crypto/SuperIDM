@@ -108,6 +108,8 @@ pub struct ProbeResult {
     pub last_modified: Option<String>,
     pub suggested_filename: Option<String>,
     pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
 }
 
 /// Request payload from the frontend to start a new download.
@@ -146,6 +148,12 @@ pub struct ProgressPayload {
     pub chunks: Vec<ChunkProgressSnapshot>,
     /// Estimated time remaining in seconds.
     pub eta_secs: f64,
+    /// Updated task filename (e.g. final merged media title) when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    /// Updated task destination path when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
 }
 
 /// Lightweight per-chunk progress for UI segment rendering.

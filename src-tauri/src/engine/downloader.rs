@@ -148,11 +148,19 @@ pub async fn probe_url_with_headers(
     if lower.starts_with("ftp://") || lower.starts_with("ftps://") {
         return Err("FTP/FTPS protocol is not supported; please use an HTTP or HTTPS URL.".to_string());
     }
+    if lower.starts_with("javascript:") || lower.starts_with("file://") || lower.starts_with("data:") {
+        return Err("Unsupported URL scheme; only HTTP and HTTPS URLs are allowed.".to_string());
+    }
     let url = if !lower.starts_with("http://") && !lower.starts_with("https://") {
         format!("https://{}", trimmed)
     } else {
         trimmed.to_string()
     };
+    let parsed_check = reqwest::Url::parse(&url)
+        .map_err(|_| format!("Invalid download URL: {}", trimmed))?;
+    if !matches!(parsed_check.scheme(), "http" | "https") || parsed_check.host_str().is_none() {
+        return Err("Only valid HTTP and HTTPS URLs are supported.".to_string());
+    }
 
     let mut content_length = 0u64;
     let mut supports_range = false;
@@ -160,6 +168,7 @@ pub async fn probe_url_with_headers(
     let mut last_modified = None;
     let mut suggested_filename = None;
     let mut content_type = None;
+    let mut resolved_final_url = url.clone();
 
     let base_headers = build_session_headers(&url, custom_headers);
 
@@ -172,6 +181,7 @@ pub async fn probe_url_with_headers(
     if let Ok(Ok(resp)) = tokio::time::timeout(Duration::from_secs(12), head_fut).await {
         let final_url = resp.url().to_string();
         if resp.status().is_success() {
+            resolved_final_url = final_url.clone();
             let headers = resp.headers();
             content_length = headers
                 .get("content-length")
@@ -238,6 +248,7 @@ pub async fn probe_url_with_headers(
             }
 
             if range_resp.status().is_success() || range_resp.status().as_u16() == 206 {
+                resolved_final_url = final_url.clone();
                 if etag.is_none() {
                     etag = headers.get("etag").and_then(|v| v.to_str().ok()).map(|v| v.to_string());
                 }
@@ -270,6 +281,7 @@ pub async fn probe_url_with_headers(
         last_modified,
         suggested_filename,
         content_type,
+        final_url: Some(resolved_final_url),
     })
 }
 
@@ -493,7 +505,7 @@ async fn download_chunk_stream(
 ) -> Result<StreamOutcome, ChunkStreamError> {
     let mut req = client.get(url).headers(build_session_headers(url, custom_headers.as_deref()));
 
-    if end_byte > start_byte {
+    if end_byte > start_byte || (end_byte == start_byte && start_byte > 0) {
         let range_header = format!("bytes={}-{}", start_byte, end_byte);
         req = req.header("Range", range_header);
     } else if start_byte > 0 {
@@ -802,10 +814,43 @@ pub fn clean_filename(s: &str) -> String {
         .to_string();
 
     if cleaned.is_empty() {
-        "download.dat".to_string()
+        return "download.dat".to_string();
+    }
+
+    // Guard Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
+    let stem_upper = cleaned
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem_upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    );
+    let mut final_name = if is_reserved {
+        format!("_{}", cleaned)
     } else {
         cleaned
+    };
+
+    // Cap filename length to 180 chars (preserving extension) to avoid Windows MAX_PATH failures
+    if final_name.chars().count() > 180 {
+        if let Some((stem, ext)) = final_name.rsplit_once('.') {
+            if !ext.is_empty() && ext.chars().count() <= 16 {
+                let keep = 180usize.saturating_sub(ext.chars().count() + 1);
+                let trunc_stem: String = stem.chars().take(keep).collect();
+                final_name = format!("{}.{}", trunc_stem.trim_end_matches([' ', '.']), ext);
+            } else {
+                final_name = final_name.chars().take(180).collect();
+            }
+        } else {
+            final_name = final_name.chars().take(180).collect();
+        }
     }
+
+    final_name
 }
 
 /// Simple percent-decoding for URL filenames.
@@ -896,6 +941,7 @@ mod tests {
             last_modified: Some("Wed, 01 Jan 2025 00:00:00 GMT".into()),
             suggested_filename: None,
             content_type: None,
+            final_url: None,
         };
 
         assert!(validate_consistency(&meta, &probe));
@@ -930,6 +976,7 @@ mod tests {
             last_modified: None,
             suggested_filename: None,
             content_type: None,
+            final_url: None,
         };
 
         assert!(!validate_consistency(&meta, &probe));
@@ -964,6 +1011,7 @@ mod tests {
             last_modified: None,
             suggested_filename: None,
             content_type: None,
+            final_url: None,
         };
 
         assert!(!validate_consistency(&meta, &probe));

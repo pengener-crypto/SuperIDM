@@ -65,9 +65,25 @@ function persistTabMedia() {
   tabMediaSaveTimer = setTimeout(() => {
     tabMediaSaveTimer = null;
     try {
-      chrome.storage.session.set({ superidm_tab_media: tabMedia }).catch(() => {});
+      // Cap stored tabs to stay well within Firefox/Chrome session storage quotas
+      const keys = Object.keys(tabMedia);
+      if (keys.length > 30) {
+        keys.slice(0, keys.length - 30).forEach(k => { delete tabMedia[k]; delete tabUrls[k]; });
+      }
+      chrome.storage.session.set({ superidm_tab_media: tabMedia, superidm_tab_urls: tabUrls }).catch(() => {});
     } catch (e) { /* ignore */ }
   }, 350);
+}
+
+function isHostDomain(rawUrl, domain) {
+  if (!rawUrl || !domain) return false;
+  try {
+    const h = new URL(rawUrl).hostname.toLowerCase();
+    const d = domain.toLowerCase();
+    return h === d || h.endsWith('.' + d);
+  } catch (e) {
+    return false;
+  }
 }
 
 // ───── Helpers ─────
@@ -182,10 +198,27 @@ async function initAuthAndSettings() {
 
   if (chrome.storage && chrome.storage.session) {
     try {
-      const sess = await chrome.storage.session.get(['superidm_tab_media']);
+      const sess = await chrome.storage.session.get(['superidm_tab_media', 'superidm_tab_urls']);
       if (sess && sess.superidm_tab_media && typeof sess.superidm_tab_media === 'object') {
-        Object.assign(tabMedia, sess.superidm_tab_media);
+        for (const [tid, list] of Object.entries(sess.superidm_tab_media)) {
+          if (!tabMedia[tid]) tabMedia[tid] = list;
+        }
       }
+      if (sess && sess.superidm_tab_urls && typeof sess.superidm_tab_urls === 'object') {
+        for (const [tid, u] of Object.entries(sess.superidm_tab_urls)) {
+          if (!tabUrls[tid]) tabUrls[tid] = u;
+        }
+      }
+      // Prune entries belonging to tabs that were closed while SW was suspended
+      chrome.tabs.query({}, (openTabs) => {
+        if (chrome.runtime.lastError || !openTabs) return;
+        const openSet = new Set(openTabs.map(t => String(t.id)));
+        let pruned = false;
+        for (const tid of Object.keys(tabMedia)) {
+          if (!openSet.has(tid)) { delete tabMedia[tid]; delete tabUrls[tid]; pruned = true; }
+        }
+        if (pruned) persistTabMedia();
+      });
     } catch (e) { /* ignore */ }
   }
 }
@@ -286,6 +319,9 @@ async function syncDesktopBrowserRules(force = false) {
       }
       saveSettings();
       broadcastSettingsUpdate();
+    } else if (lastDesktopRulesTs > 0 && lastDesktopRulesTs > remoteTs) {
+      // Push offline Popup edits up to Desktop once reconnected
+      pushRulesToDesktop().catch(() => {});
     }
   } catch (e) { /* desktop app offline or older version without /api/rules */ }
 }
@@ -361,17 +397,35 @@ async function isServerOnline() {
   }
 }
 
+let wsConnecting = false;
+let wsReconnectTimer = null;
+
+function scheduleReconnectWS() {
+  if (wsReconnectTimer) return;
+  wsReconnectTimer = setTimeout(() => {
+    wsReconnectTimer = null;
+    connectWS();
+  }, RECONNECT_INTERVAL);
+}
+
 async function connectWS() {
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  if (wsConnecting || (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))) return;
+  wsConnecting = true;
 
   // Silent pre-check to prevent Chrome from logging ERR_CONNECTION_REFUSED when desktop app is closed
-  const online = await isServerOnline();
+  let online = false;
+  try {
+    online = await isServerOnline();
+  } finally {
+    wsConnecting = false;
+  }
   if (!online) {
     wsConnected = false;
     broadcastStatus();
-    setTimeout(connectWS, RECONNECT_INTERVAL);
+    scheduleReconnectWS();
     return;
   }
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
 
   try {
     const socket = new WebSocket(RPC_WS_URL);
@@ -403,8 +457,8 @@ async function connectWS() {
         wsConnected = false;
         ws = null;
         broadcastStatus();
+        scheduleReconnectWS();
       }
-      setTimeout(connectWS, RECONNECT_INTERVAL);
     };
 
     socket.onerror = () => {
@@ -425,7 +479,7 @@ async function connectWS() {
     };
   } catch (e) {
     wsConnected = false;
-    setTimeout(connectWS, RECONNECT_INTERVAL);
+    scheduleReconnectWS();
   }
 }
 
@@ -464,14 +518,35 @@ function broadcastStatus() {
 const recentSends = new Map();
 const DUPLICATE_WINDOW_MS = 2500;
 
-function pageHeaders(pageUrl) {
+function pageHeaders(pageUrl, targetUrl) {
   if (!pageUrl || !/^https?:/i.test(pageUrl)) return undefined;
+  // Never downgrade HTTPS Referer to plaintext HTTP target
+  if (/^https:/i.test(pageUrl) && targetUrl && /^http:/i.test(targetUrl)) {
+    return undefined;
+  }
   const headers = { 'Referer': pageUrl };
   try { headers['Origin'] = new URL(pageUrl).origin; } catch (e) { /* ignore */ }
   return headers;
 }
 
-async function sendToSuperIDM(url, filename, format, headers, cookies, cookieStoreId) {
+async function resolveCookieStore(tabId, explicitStoreId, isIncognito) {
+  if (explicitStoreId) return { storeId: explicitStoreId, allow: true };
+  if (chrome.cookies && typeof chrome.cookies.getAllCookieStores === 'function' && typeof tabId === 'number' && tabId > 0) {
+    try {
+      const stores = await chrome.cookies.getAllCookieStores();
+      const matched = stores && stores.find(s => Array.isArray(s.tabIds) && s.tabIds.includes(tabId));
+      if (matched && matched.id) {
+        return { storeId: matched.id, allow: true };
+      }
+    } catch (e) { /* ignore */ }
+  }
+  // CRITICAL PRIVACY: If this is an Incognito/Private window and we could not isolate its store,
+  // NEVER fall back to the default regular-profile cookie store!
+  if (isIncognito) return { storeId: undefined, allow: false };
+  return { storeId: undefined, allow: true };
+}
+
+async function sendToSuperIDM(url, filename, format, headers, cookies, cookieCtx) {
   const nowTs = Date.now();
   const dupKey = String(url) + '|' + String(format || '');
   const last = recentSends.get(dupKey);
@@ -485,27 +560,36 @@ async function sendToSuperIDM(url, filename, format, headers, cookies, cookieSto
     }
   }
 
-  const result = await sendToSuperIDMInternal(url, filename, format, headers, cookies, cookieStoreId);
+  const result = await sendToSuperIDMInternal(url, filename, format, headers, cookies, cookieCtx);
   if (!result || !result.ok) recentSends.delete(dupKey); // allow an immediate retry after a failure
   return result;
 }
 
-async function sendToSuperIDMInternal(url, filename, format, headers, cookies, cookieStoreId) {
+async function sendToSuperIDMInternal(url, filename, format, headers, cookies, cookieCtx) {
   // If token not loaded yet, try loading it
   if (!rpcToken) {
     try { await authInitPromise; } catch (e) {}
     if (!rpcToken) await initAuthAndSettings();
   }
 
-  // If URL is an Instagram/Facebook CDN chunk, prefer routing active tab's page URL ONLY if it contains an actual post/reel shortcode
+  const ctx = (cookieCtx && typeof cookieCtx === 'object')
+    ? cookieCtx
+    : { storeId: typeof cookieCtx === 'string' ? cookieCtx : undefined, tabId: undefined, incognito: false };
+
+  // If URL is an Instagram CDN chunk AND referrer/active tab is an Instagram post/reel, prefer routing page URL
   let finalUrl = url;
-  let activeStoreId = cookieStoreId;
-  if (typeof finalUrl === 'string' && (finalUrl.includes('fbcdn.net') || finalUrl.includes('cdninstagram.com'))) {
+  let activeStoreId = ctx.storeId;
+  let activeTabId = ctx.tabId;
+  let activeIncognito = Boolean(ctx.incognito);
+  const refUrl = headers && (headers.Referer || headers.referer);
+  if (typeof finalUrl === 'string' && (isHostDomain(finalUrl, 'cdninstagram.com') || (isHostDomain(finalUrl, 'fbcdn.net') && refUrl && isHostDomain(refUrl, 'instagram.com')))) {
     try {
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tabs && tabs[0]) {
+        if (!activeTabId) activeTabId = tabs[0].id;
         if (!activeStoreId && tabs[0].cookieStoreId) activeStoreId = tabs[0].cookieStoreId;
-        if (tabs[0].url && /instagram\.com/i.test(tabs[0].url)) {
+        if (tabs[0].incognito) activeIncognito = true;
+        if (tabs[0].url && isHostDomain(tabs[0].url, 'instagram.com')) {
           const match = tabs[0].url.match(/\/(reel|reels|p|tv)\/([A-Za-z0-9_-]{9,15})/i);
           if (match) {
             const kind = match[1].toLowerCase() === 'reels' ? 'reel' : match[1].toLowerCase();
@@ -530,15 +614,18 @@ async function sendToSuperIDMInternal(url, filename, format, headers, cookies, c
     }
   }
 
-  // Auto-extract cookies for authenticated downloads if not explicitly provided
+  // Auto-extract cookies with strict Incognito & Firefox Container isolation
   let finalCookies = cookies;
-  if (!finalCookies && chrome.cookies && typeof finalUrl === 'string' && (finalUrl.startsWith('http://') || finalUrl.startsWith('https://'))) {
+  if (!finalCookies && chrome.cookies && typeof finalUrl === 'string' && /^https?:\/\//i.test(finalUrl)) {
     try {
-      const query = { url: finalUrl };
-      if (activeStoreId) query.storeId = activeStoreId;
-      const cookieList = await chrome.cookies.getAll(query);
-      if (cookieList && cookieList.length > 0) {
-        finalCookies = cookieList.map(c => `${c.name}=${c.value}`).join('; ');
+      const resolvedStore = await resolveCookieStore(activeTabId, activeStoreId, activeIncognito);
+      if (resolvedStore.allow) {
+        const query = { url: finalUrl };
+        if (resolvedStore.storeId) query.storeId = resolvedStore.storeId;
+        const cookieList = await chrome.cookies.getAll(query);
+        if (cookieList && cookieList.length > 0) {
+          finalCookies = cookieList.map(c => `${c.name}=${c.value}`).join('; ');
+        }
       }
     } catch (e) { /* ignore cookie fetch errors */ }
   }
@@ -639,21 +726,23 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try { await authInitPromise; } catch (e) {}
-  const storeId = tab && tab.cookieStoreId ? tab.cookieStoreId : undefined;
+  const cookieCtx = {
+    tabId: tab && tab.id ? tab.id : undefined,
+    storeId: tab && tab.cookieStoreId ? tab.cookieStoreId : undefined,
+    incognito: Boolean(tab && tab.incognito)
+  };
 
   if (info.menuItemId === 'superidm-download-link') {
     let url = info.linkUrl || info.srcUrl;
     if (url && (url.startsWith('blob:') || url.startsWith('data:'))) {
       url = (tab && tab.url) || '';
     }
-    // If on Instagram, prefer the Instagram reel/post page URL rather than raw audio/video DASH chunk
-    if (tab && tab.url && /instagram\.com\/(reel|reels|p|tv)\//i.test(tab.url)) {
-      if (!info.linkUrl || !/\/(reel|reels|p|tv)\//i.test(info.linkUrl)) {
-        url = tab.url;
-      }
+    // Only route Instagram reel/post URL when right-clicking video/media (never hijack external links!)
+    if (!info.linkUrl && tab && tab.url && isHostDomain(tab.url, 'instagram.com') && /\/(reel|reels|p|tv)\//i.test(tab.url)) {
+      url = tab.url;
     }
     if (url && /^https?:/i.test(url)) {
-      const result = await sendToSuperIDM(url, undefined, undefined, pageHeaders(info.pageUrl || (tab && tab.url)), undefined, storeId);
+      const result = await sendToSuperIDM(url, undefined, undefined, pageHeaders(info.pageUrl || (tab && tab.url), url), undefined, cookieCtx);
       if (!result.ok) {
         chrome.notifications.create({
           type: 'basic',
@@ -718,7 +807,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         let sent = 0;
         let lastError = '';
         for (const u of urls) {
-          const r = await sendToSuperIDM(u, undefined, undefined, hdrs, undefined, storeId);
+          const r = await sendToSuperIDM(u, undefined, undefined, pageHeaders(tab.url, u), undefined, cookieCtx);
           if (r && r.ok) {
             sent++;
           } else {
@@ -766,25 +855,28 @@ if (onDeterminingEvent && typeof onDeterminingEvent.addListener === 'function') 
         return;
       }
 
-      let dlUrl = item.url;
-      // If downloading an Instagram/FB DASH chunk and referrer points to a reel/post, route the page URL so yt-dlp muxes full video and audio
-      if ((dlUrl.includes('fbcdn.net') || dlUrl.includes('cdninstagram.com')) && item.referrer) {
-        if (/instagram\.com\/(reel|reels|p|tv)\//i.test(item.referrer)) {
+      let dlUrl = item.finalUrl || item.url;
+      // If downloading an Instagram DASH chunk and referrer points to a reel/post, route the page URL so yt-dlp muxes full video and audio
+      if ((isHostDomain(dlUrl, 'cdninstagram.com') || isHostDomain(dlUrl, 'fbcdn.net')) && item.referrer) {
+        if (isHostDomain(item.referrer, 'instagram.com') && /\/(reel|reels|p|tv)\//i.test(item.referrer)) {
           dlUrl = item.referrer;
         }
       }
 
       const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve({ ok: false, timeout: true }), 2500));
-      const reqHeaders = item.referrer ? { 'Referer': item.referrer } : undefined;
+      const reqHeaders = pageHeaders(item.referrer, dlUrl);
       const result = await Promise.race([
-        sendToSuperIDM(dlUrl, item.filename, null, reqHeaders),
+        sendToSuperIDM(dlUrl, item.filename, null, reqHeaders, undefined, { incognito: Boolean(item.incognito) }),
         timeoutPromise
       ]);
 
       if (result && result.ok) {
-        handled = true;
         chrome.downloads.cancel(item.id, () => {
-          if (chrome.runtime.lastError) { /* ignore cancel race */ }
+          if (chrome.runtime.lastError) {
+            safeSuggest();
+            return;
+          }
+          handled = true;
           chrome.downloads.erase({ id: item.id }, () => {
             if (chrome.runtime.lastError) { /* ignore */ }
           });
@@ -803,20 +895,24 @@ if (onDeterminingEvent && typeof onDeterminingEvent.addListener === 'function') 
     try { await authInitPromise; } catch (e) {}
     if (!shouldInterceptBrowserDownload(item)) return;
 
-    let dlUrl = item.url;
-    if ((dlUrl.includes('fbcdn.net') || dlUrl.includes('cdninstagram.com')) && item.referrer) {
-      if (/instagram\.com\/(reel|reels|p|tv)\//i.test(item.referrer)) {
+    let dlUrl = item.finalUrl || item.url;
+    if ((isHostDomain(dlUrl, 'cdninstagram.com') || isHostDomain(dlUrl, 'fbcdn.net')) && item.referrer) {
+      if (isHostDomain(item.referrer, 'instagram.com') && /\/(reel|reels|p|tv)\//i.test(item.referrer)) {
         dlUrl = item.referrer;
       }
     }
 
-    const reqHeaders = item.referrer ? { 'Referer': item.referrer } : undefined;
-    const result = await sendToSuperIDM(dlUrl, item.filename, null, reqHeaders);
+    const reqHeaders = pageHeaders(item.referrer, dlUrl);
+    const result = await sendToSuperIDM(dlUrl, item.filename, null, reqHeaders, undefined, { incognito: Boolean(item.incognito) });
     if (result && result.ok) {
       try {
         chrome.downloads.cancel(item.id, () => {
-          if (chrome.runtime.lastError) {}
-          chrome.downloads.erase({ id: item.id }, () => {});
+          if (chrome.runtime.lastError) {
+            if (typeof chrome.downloads.removeFile === 'function') {
+              chrome.downloads.removeFile(item.id, () => { if (chrome.runtime.lastError) {} });
+            }
+          }
+          chrome.downloads.erase({ id: item.id }, () => { if (chrome.runtime.lastError) {} });
         });
       } catch (e) {}
     }
@@ -825,11 +921,11 @@ if (onDeterminingEvent && typeof onDeterminingEvent.addListener === 'function') 
 
 // ═══════ Media Stream Sniffer ═══════
 // Only keep things a user could actually want to download: HLS/DASH manifests and full media
-// files. Individual stream segments (.ts / .m4s / chunk-123) and ad/analytics noise are dropped,
-// otherwise hundreds of segments push the real manifest out of the per-tab list.
+// files. Individual stream segments (.ts / .m4s / chunk-123), PWA manifest.json, and ad noise are dropped.
 const MEDIA_NOISE = /google-analytics|doubleclick|googlesyndication|googleadservices|scorecardresearch|adservice|\/ads?\/|analytics|googlevideo\.com/i;
 const MEDIA_SEGMENT = /\.(ts|m4s|cmfv|cmfa|fmp4|vtt|webvtt|srt)(\?|#|$)|[\/_.-](seg(ment)?|frag(ment)?|chunk)[-_]?\d+/i;
-const MEDIA_MANIFEST = /\.(m3u8|mpd|f4m|ism)(\?|#|$)|\/manifest(\.[a-z0-9]+)?(\?|$)/i;
+const MEDIA_MANIFEST = /\.(m3u8|mpd|f4m|ism)(\?|#|$)|\/manifest\.(m3u8|mpd|f4m|ism)(\?|#|$)/i;
+const NON_MEDIA_MIMES = /^(application\/(json|manifest\+json|javascript|x-javascript|xhtml\+xml)|text\/(html|css|javascript|plain))/i;
 const MEDIA_MIN_BYTES = 100 * 1024;
 const MEDIA_RANGE_PARAMS = ['range', 'bytestart', 'byteend', 'rn', 'rbuf'];
 const MAX_MEDIA_PER_TAB = 40;
@@ -867,6 +963,7 @@ function processMediaRequest(details) {
   if (MEDIA_NOISE.test(rawUrl) || MEDIA_SEGMENT.test(rawUrl)) return;
 
   const contentType = getHeader(details, 'content-type').toLowerCase();
+  if (contentType && NON_MEDIA_MIMES.test(contentType)) return;
   const isManifest = MEDIA_MANIFEST.test(rawUrl)
     || contentType.includes('application/vnd.apple.mpegurl')
     || contentType.includes('application/x-mpegurl')
@@ -943,36 +1040,47 @@ if (chrome.tabs.onUpdated) {
   });
 }
 
-// Refresh connection + auto-pair immediately (critical when MV3 service worker wakes from idle)
+// Single-flight connection refresh (prevents overlapping polls when multiple tabs wake SW)
+let refreshPromise = null;
 async function refreshConnectionState() {
-  try { await authInitPromise; } catch (e) {}
-  const online = await isServerOnline();
-  if (!online) {
-    paired = false;
-  } else if (!paired) {
-    await pairWithApp();
-  }
-  const ready = online && (paired || Boolean(rpcToken));
-  if (ready !== wsConnected) {
-    wsConnected = ready;
-    if (!online && ws) {
-      try { ws.close(); } catch (e) {}
-      ws = null;
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try { await authInitPromise; } catch (e) {}
+    const online = await isServerOnline();
+    if (!online) {
+      paired = false;
+    } else if (!paired) {
+      await pairWithApp();
     }
-    broadcastStatus();
-    if (online && (!ws || ws.readyState !== WebSocket.OPEN)) {
-      connectWS();
+    const ready = online && (paired || Boolean(rpcToken));
+    if (ready !== wsConnected) {
+      wsConnected = ready;
+      if (!online && ws) {
+        try { ws.close(); } catch (e) {}
+        ws = null;
+      }
+      broadcastStatus();
+      if (online && (!ws || ws.readyState !== WebSocket.OPEN)) {
+        connectWS();
+      }
     }
+    if (ready) {
+      syncDesktopBrowserRules(false);
+    }
+    return wsConnected;
+  })();
+  try {
+    return await refreshPromise;
+  } finally {
+    refreshPromise = null;
   }
-  if (ready) {
-    syncDesktopBrowserRules(false);
-  }
-  return wsConnected;
 }
 
 // ═══════ Message Handler (from popup & content scripts) ═══════
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  const storeId = sender && sender.tab && sender.tab.cookieStoreId ? sender.tab.cookieStoreId : undefined;
+  const cookieCtx = sender && sender.tab
+    ? { tabId: sender.tab.id, storeId: sender.tab.cookieStoreId, incognito: Boolean(sender.tab.incognito) }
+    : (msg && msg.cookieCtx ? msg.cookieCtx : undefined);
 
   if (msg.type === 'bypass_url') {
     markUrlBypassed(msg.url);
@@ -1044,22 +1152,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'intercept_click_download') {
-    let headers = undefined;
-    if (msg.referrer) {
-      headers = { 'Referer': msg.referrer };
-    }
-    sendToSuperIDM(msg.url, msg.filename, null, headers, msg.cookies, storeId).then(sendResponse);
+    const headers = pageHeaders(msg.referrer, msg.url);
+    sendToSuperIDM(msg.url, msg.filename, null, headers, msg.cookies, cookieCtx).then(sendResponse);
     return true;
   }
 
   if (msg.type === 'download') {
-    sendToSuperIDM(msg.url, msg.filename, msg.format, pageHeaders(msg.referrer), undefined, storeId).then(sendResponse);
+    sendToSuperIDM(msg.url, msg.filename, msg.format, pageHeaders(msg.referrer, msg.url), undefined, cookieCtx).then(sendResponse);
     return true;
   }
 
   if (msg.type === 'download_video') {
     // Sniffed CDN streams usually reject requests without the original page as Referer/Origin
-    sendToSuperIDM(msg.url, msg.filename, msg.format, pageHeaders(msg.referrer), undefined, storeId).then(sendResponse);
+    sendToSuperIDM(msg.url, msg.filename, msg.format, pageHeaders(msg.referrer, msg.url), undefined, cookieCtx).then(sendResponse);
     return true;
   }
 });

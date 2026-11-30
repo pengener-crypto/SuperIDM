@@ -55,18 +55,34 @@ impl RpcServer {
 
         let manager_ws = manager.clone();
         let token_ws = expected_token.clone();
+        let ws_sem = Arc::new(tokio::sync::Semaphore::new(64));
         tokio::spawn(async move {
             while let Ok((stream, peer)) = ws_listener.accept().await {
+                let Ok(permit) = ws_sem.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
                 let mgr = manager_ws.clone();
                 let token_check = token_ws.clone();
 
                 tokio::spawn(async move {
-                    // Handshake callback: check Origin header during WS handshake
+                    let _permit = permit;
+                    // Handshake callback: check Host (DNS-rebinding defense) and Origin (CSWSH defense)
                     let mut origin_rejected = false;
                     let callback = |req: &Request, resp: Response| -> Result<Response, tokio_tungstenite::tungstenite::http::Response<Option<String>>> {
-                        if let Some(origin_hdr) = req.headers().get("Origin").and_then(|v| v.to_str().ok()) {
-                            if !is_origin_safe(origin_hdr) {
-                                eprintln!("[RPC Security Warning] Blocked WebSocket connection from untrusted origin: {}", origin_hdr);
+                        if let Some(host_val) = req.headers().get("Host") {
+                            let host_ok = host_val.to_str().map(is_loopback_host).unwrap_or(false);
+                            if !host_ok {
+                                origin_rejected = true;
+                                let mut err_resp = tokio_tungstenite::tungstenite::http::Response::new(Some("Forbidden Host".to_string()));
+                                *err_resp.status_mut() = StatusCode::FORBIDDEN;
+                                return Err(err_resp);
+                            }
+                        }
+                        if let Some(origin_val) = req.headers().get("Origin") {
+                            let origin_ok = origin_val.to_str().map(is_origin_safe).unwrap_or(false);
+                            if !origin_ok {
+                                eprintln!("[RPC Security Warning] Blocked WebSocket connection from untrusted origin");
                                 origin_rejected = true;
                                 let mut err_resp = tokio_tungstenite::tungstenite::http::Response::new(Some("Forbidden Origin".to_string()));
                                 *err_resp.status_mut() = StatusCode::FORBIDDEN;
@@ -100,12 +116,18 @@ impl RpcServer {
 
         let manager_http = manager.clone();
         let token_http = expected_token.clone();
+        let http_sem = Arc::new(tokio::sync::Semaphore::new(64));
         tokio::spawn(async move {
             while let Ok((mut stream, peer)) = http_listener.accept().await {
+                let Ok(permit) = http_sem.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
                 let mgr = manager_http.clone();
                 let token_check = token_http.clone();
 
                 tokio::spawn(async move {
+                    let _permit = permit;
                     const MAX_PAYLOAD: usize = 2 * 1024 * 1024; // 2MB defense cap
                     let mut buffer = Vec::with_capacity(4096);
                     let mut temp = [0u8; 4096];
@@ -181,10 +203,15 @@ impl RpcServer {
 
 /// Verify if an Origin header is safe (extension or local only, never standard web pages).
 fn is_origin_safe(origin: &str) -> bool {
-    let o = origin.trim().to_lowercase();
-    if o.is_empty() {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
         return true;
     }
+    // Reject control chars / CR / LF / whitespace to prevent CORS header injection
+    if trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let o = trimmed.to_ascii_lowercase();
     // Block any web origin
     if o.starts_with("http://") || o.starts_with("https://") {
         return false;
@@ -195,18 +222,24 @@ fn is_origin_safe(origin: &str) -> bool {
 
 /// Only accept requests addressed to the loopback interface (defeats DNS rebinding).
 fn is_loopback_host(host: &str) -> bool {
-    if host.is_empty() {
-        // HTTP/1.0-style clients may omit Host; they are not browsers, allow.
-        return true;
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
     }
-    let h = host.trim();
-    let name = if let Some(rest) = h.strip_prefix('[') {
-        // IPv6 literal: [::1]:6801
-        rest.split(']').next().unwrap_or("")
-    } else {
-        h.rsplit_once(':').map(|(n, _)| n).unwrap_or(h)
+    if let Some(after_open) = h.strip_prefix('[') {
+        if let Some((inner, tail)) = after_open.split_once(']') {
+            let valid_ip = inner == "::1" || inner == "0:0:0:0:0:0:0:1";
+            let valid_port = tail.is_empty()
+                || (tail.starts_with(':') && !tail[1..].is_empty() && tail[1..].bytes().all(|b| b.is_ascii_digit()));
+            return valid_ip && valid_port;
+        }
+        return false;
+    }
+    let (name, port_ok) = match h.split_once(':') {
+        Some((n, p)) => (n, !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
+        None => (h.as_str(), true),
     };
-    matches!(name, "127.0.0.1" | "localhost" | "::1")
+    port_ok && (name == "127.0.0.1" || name == "localhost")
 }
 
 /// Generate or load the persistent RPC secret token.
@@ -390,22 +423,42 @@ async fn handle_http_request(
     let raw_path = parts.get(1).copied().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or("/");
 
-    // Extract Origin header
-    let origin = lines.iter()
-        .find(|l| l.to_lowercase().starts_with("origin:"))
-        .and_then(|l| l.split_once(':'))
-        .map(|(_, v)| v.trim())
-        .unwrap_or("");
+    // Reject duplicate Origin or Host headers (HTTP request smuggling defense)
+    let origin_headers: Vec<&str> = lines.iter()
+        .skip(1)
+        .filter(|l| l.to_ascii_lowercase().starts_with("origin:"))
+        .filter_map(|l| l.split_once(':').map(|(_, v)| v.trim()))
+        .collect();
+    if origin_headers.len() > 1 {
+        let err_body = r#"{"error":"Bad Request: duplicate Origin header"}"#;
+        return format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            err_body.len(), err_body
+        );
+    }
+    let origin = origin_headers.first().copied().unwrap_or("");
 
-    // Extract Host header (DNS-rebinding defense: a malicious site resolving its own domain to
-    // 127.0.0.1 would make "same-origin" requests that carry no Origin header at all).
-    let host = lines.iter()
-        .find(|l| l.to_lowercase().starts_with("host:"))
-        .and_then(|l| l.split_once(':'))
-        .map(|(_, v)| v.trim().to_lowercase())
-        .unwrap_or_default();
-
-    if !is_loopback_host(&host) {
+    // Extract Host header (DNS-rebinding defense)
+    let host_headers: Vec<String> = lines.iter()
+        .skip(1)
+        .filter(|l| l.to_ascii_lowercase().starts_with("host:"))
+        .filter_map(|l| l.split_once(':').map(|(_, v)| v.trim().to_ascii_lowercase()))
+        .collect();
+    if host_headers.len() > 1 {
+        let err_body = r#"{"error":"Bad Request: duplicate Host header"}"#;
+        return format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            err_body.len(), err_body
+        );
+    }
+    let http_version = parts.get(2).copied().unwrap_or("HTTP/1.1");
+    let host = host_headers.first().map(|s| s.as_str()).unwrap_or("");
+    let host_valid = if host.is_empty() && http_version.eq_ignore_ascii_case("HTTP/1.0") {
+        true
+    } else {
+        is_loopback_host(host)
+    };
+    if !host_valid {
         eprintln!("[RPC Security] Blocked request with non-loopback Host '{}' ({})", host, peer);
         let err_body = r#"{"error":"Forbidden: invalid Host"}"#;
         return format!(
@@ -424,11 +477,11 @@ async fn handle_http_request(
         );
     }
 
-    // Dynamic CORS header reflecting only safe extensions
+    // Dynamic CORS header reflecting only validated extension origins (never wildcard `*` on pairing/auth)
     let cors_header = if !origin.is_empty() && is_origin_safe(origin) {
-        format!("Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-SuperIDM-Token\r\nAccess-Control-Max-Age: 86400", origin)
+        format!("Access-Control-Allow-Origin: {}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-SuperIDM-Token\r\nAccess-Control-Max-Age: 86400", origin)
     } else {
-        "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-SuperIDM-Token".to_string()
+        "Vary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-SuperIDM-Token".to_string()
     };
 
     // CORS preflight
@@ -488,7 +541,11 @@ async fn handle_http_request(
         .unwrap_or("");
 
     let mut provided_token = "";
-    if auth_header.len() >= 7 && auth_header[..7].eq_ignore_ascii_case("bearer ") {
+    if auth_header
+        .get(..7)
+        .map(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        .unwrap_or(false)
+    {
         provided_token = auth_header[7..].trim();
     }
 
@@ -636,8 +693,10 @@ async fn dispatch_method(
                 return serde_json::json!({ "status": "error", "message": "Missing 'url' parameter" });
             }
 
-            // Only allow valid HTTP or HTTPS URLs (FTP is not supported by the HTTP engine)
-            if !url.starts_with("http://") && !url.starts_with("https://") {
+            // Only allow valid HTTP or HTTPS URLs (case-insensitive scheme; FTP is unsupported)
+            let scheme_ok = url.get(..7).map(|p| p.eq_ignore_ascii_case("http://")).unwrap_or(false)
+                || url.get(..8).map(|p| p.eq_ignore_ascii_case("https://")).unwrap_or(false);
+            if !scheme_ok {
                 return serde_json::json!({ "status": "error", "message": "Invalid URL scheme (only HTTP and HTTPS are supported)" });
             }
 
@@ -673,6 +732,9 @@ async fn dispatch_method(
             let task_id = Uuid::new_v4().to_string();
             {
                 let mut mgr = manager.write();
+                if mgr.pending_rpc_downloads.len() >= 500 {
+                    return serde_json::json!({ "status": "error", "message": "Download queue busy; please retry shortly" });
+                }
                 mgr.pending_rpc_downloads.push(RpcDownloadRequest {
                     task_id: task_id.clone(),
                     url: url.to_string(),
@@ -895,6 +957,37 @@ mod tests {
         let ftp_body = ftp_resp.split("\r\n\r\n").nth(1).unwrap_or("");
         let ftp_json: serde_json::Value = serde_json::from_str(ftp_body).expect("valid json");
         assert_eq!(ftp_json["result"]["status"], "error");
+        assert_eq!(mgr.read().pending_rpc_downloads.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_rpc_hardening_utf8_auth_crlf_origin_duplicate_host_and_uppercase_scheme() {
+        let mgr = dummy_manager();
+        let secret = "sidm_test_secret_token_123456";
+
+        // 1. Multi-byte UTF-8 Authorization header at byte index 7 must NOT panic (must return 401)
+        let utf8_req = "GET /api/rules HTTP/1.1\r\nHost: 127.0.0.1:6801\r\nAuthorization: أبتثجحخد\r\n\r\n";
+        let utf8_resp = handle_http_request(utf8_req, &mgr, secret, dummy_peer()).await;
+        assert!(utf8_resp.starts_with("HTTP/1.1 401 Unauthorized"), "Got: {}", utf8_resp);
+
+        // 2. Origin with bare CR control char must be rejected (403)
+        let cr_req = "GET /api/pair HTTP/1.1\r\nHost: 127.0.0.1:6801\r\nOrigin: chrome-extension://abc\rX-Evil: 1\r\n\r\n";
+        let cr_resp = handle_http_request(cr_req, &mgr, secret, dummy_peer()).await;
+        assert!(cr_resp.starts_with("HTTP/1.1 403 Forbidden"), "Got: {}", cr_resp);
+
+        // 3. Duplicate Host headers must be rejected (400)
+        let dup_req = "GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1:6801\r\nHost: evil.com\r\n\r\n";
+        let dup_resp = handle_http_request(dup_req, &mgr, secret, dummy_peer()).await;
+        assert!(dup_resp.starts_with("HTTP/1.1 400 Bad Request"), "Got: {}", dup_resp);
+
+        // 4. Case-insensitive HTTPS:// scheme succeeds
+        let upper_payload = r#"{"url":"HTTPS://cdn.example.com/photo.png"}"#;
+        let upper_req = format!(
+            "POST /api/download HTTP/1.1\r\nHost: 127.0.0.1:6801\r\nX-SuperIDM-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            secret, upper_payload.len(), upper_payload
+        );
+        let upper_resp = handle_http_request(&upper_req, &mgr, secret, dummy_peer()).await;
+        assert!(upper_resp.starts_with("HTTP/1.1 200 OK"), "Got: {}", upper_resp);
         assert_eq!(mgr.read().pending_rpc_downloads.len(), 1);
     }
 }

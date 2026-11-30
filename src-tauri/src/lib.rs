@@ -65,7 +65,6 @@ fn bring_window_to_front<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_shell::init())
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::get_default_save_path,
@@ -84,7 +83,6 @@ fn bring_window_to_front<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
             commands::notify_download_complete,
             commands::open_extension_folder,
             commands::poll_rpc_downloads,
-            commands::get_rpc_token,
             commands::install_browser_integration,
             commands::get_extension_path,
             commands::launch_browser_extensions,
@@ -141,8 +139,11 @@ fn bring_window_to_front<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
 
             let tray_menu = Menu::with_items(app, &[&show_i, &add_i, &pause_all_i, &resume_all_i, &sep, &quit_i])?;
 
-            let _tray = TrayIconBuilder::new()
-                .icon(app.default_window_icon().cloned().unwrap())
+            let mut tray_builder = TrayIconBuilder::new();
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder
                 .menu(&tray_menu)
                 .tooltip("SuperIDM Download Manager (Running in background)")
                 .on_menu_event(|app, event| {
@@ -244,40 +245,38 @@ fn bring_window_to_front<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
                 }
             });
 
-            // Scan for persistent tasks db and interrupted downloads on startup
-            tauri::async_runtime::spawn(async move {
-                let mut scan_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-                scan_dirs.insert(download_dir_clone.clone());
-
-                // 1. Load saved tasks from database, transitioning crashed Downloading tasks -> Paused
-                if let Ok(db_tasks) = storage::load_tasks_db().await {
-                    let mut mgr = manager_clone.write();
-                    for mut meta in db_tasks {
-                        if meta.status == engine::types::TaskStatus::Downloading
-                            || meta.status == engine::types::TaskStatus::Probing
-                        {
-                            meta.status = engine::types::TaskStatus::Paused;
-                        }
-                        let dest_p = PathBuf::from(&meta.destination);
-                        if let Some(parent) = dest_p.parent() {
-                            if parent.is_dir() {
-                                scan_dirs.insert(parent.to_path_buf());
-                            }
-                        }
-                        let (cancel_tx, _) = tokio::sync::watch::channel(false);
-                        mgr.tasks.insert(
-                            meta.id.clone(),
-                            engine::downloader::TaskHandle {
-                                metadata: meta,
-                                speed_meter: engine::speed::SpeedMeter::new(),
-                                cancel_token: cancel_tx,
-                            },
-                        );
+            // Load saved tasks database SYNCHRONOUSLY before IPC serves requests so early
+            // downloads/deletions can never race startup and wipe tasks_db.json.
+            let mut scan_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+            scan_dirs.insert(download_dir_clone.clone());
+            if let Ok(db_tasks) = storage::load_tasks_db_sync() {
+                let mut mgr = manager_clone.write();
+                for mut meta in db_tasks {
+                    if meta.status == engine::types::TaskStatus::Downloading
+                        || meta.status == engine::types::TaskStatus::Probing
+                    {
+                        meta.status = engine::types::TaskStatus::Paused;
                     }
+                    let dest_p = PathBuf::from(&meta.destination);
+                    if let Some(parent) = dest_p.parent() {
+                        if parent.is_dir() {
+                            scan_dirs.insert(parent.to_path_buf());
+                        }
+                    }
+                    let (cancel_tx, _) = tokio::sync::watch::channel(false);
+                    mgr.tasks.insert(
+                        meta.id.clone(),
+                        engine::downloader::TaskHandle {
+                            metadata: meta,
+                            speed_meter: engine::speed::SpeedMeter::new(),
+                            cancel_token: cancel_tx,
+                        },
+                    );
                 }
+            }
 
-                // 2. Scan default Downloads + any custom dirs referenced in tasks_db for `.part.json`
-                //    without overwriting Completed entries already in tasks_db.
+            // Scan default Downloads + referenced dirs for `.part.json` recovery sidecars
+            tauri::async_runtime::spawn(async move {
                 for dir in scan_dirs {
                     if let Ok(recovered) = storage::scan_for_part_files(&dir).await {
                         if !recovered.is_empty() {
@@ -331,8 +330,9 @@ fn bring_window_to_front<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
         .build(tauri::generate_context!())
         .expect("Error building SuperIDM")
         .run(|app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
-                if !SHOULD_EXIT.load(Ordering::SeqCst) {
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                // Only keep running in tray on window-close (code == None), never block OS shutdown/explicit exit
+                if code.is_none() && !SHOULD_EXIT.load(Ordering::SeqCst) {
                     api.prevent_exit();
                 } else if let Some(state) = app_handle.try_state::<AppState>() {
                     graceful_shutdown_all_tasks(&state.manager);

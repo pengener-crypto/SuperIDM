@@ -116,12 +116,13 @@ pub fn register_browser_registry(browser: &str) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        let reg_bin = crate::engine::system_binary_path("reg.exe");
         for (key, update_url) in &entries {
-            let _ = Command::new("reg")
+            let _ = Command::new(&reg_bin)
                 .args(["add", key, "/v", "update_url", "/t", "REG_SZ", "/d", update_url, "/f"])
                 .creation_flags(0x08000000)
                 .output();
-            let _ = Command::new("reg")
+            let _ = Command::new(&reg_bin)
                 .args(["add", key, "/v", "version", "/t", "REG_SZ", "/d", env!("CARGO_PKG_VERSION"), "/f"])
                 .creation_flags(0x08000000)
                 .output();
@@ -205,10 +206,11 @@ pub fn launch_browser_extension_page(browser: &str) -> Result<(), String> {
             }
         }
 
-        // Safe fallback: explorer.exe delegates to ShellExecute without cmd.exe `&` parsing or console flash
+        // Safe fallback: SystemRoot explorer.exe delegates to ShellExecute without cmd.exe `&` parsing or CWD hijack
         if !launched {
+            let explorer_bin = crate::engine::system_binary_path("explorer.exe");
             if is_http_target {
-                let _ = Command::new("explorer.exe").arg(target_url).spawn();
+                let _ = Command::new(&explorer_bin).arg(target_url).spawn();
             } else {
                 let browser_exe = match b.as_str() {
                     "edge" | "microsoft edge" | "edge_dev" => "msedge.exe",
@@ -218,7 +220,7 @@ pub fn launch_browser_extension_page(browser: &str) -> Result<(), String> {
                     _ => "chrome.exe",
                 };
                 if Command::new(browser_exe).args([&load_ext_arg, target_url]).spawn().is_err() {
-                    let _ = Command::new("explorer.exe").arg(ext_dir).spawn();
+                    let _ = Command::new(&explorer_bin).arg(ext_dir).spawn();
                 }
             }
         }

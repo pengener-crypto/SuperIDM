@@ -152,7 +152,7 @@
     'loom.com',
     'clipchamp.com',
     'streamtape.com', 'streamlare.com',
-    'doodstream.com', 'dood.',
+    'doodstream.com', 'dood.watch', 'dood.to', 'dood.la', 'dood.so', 'dood.ws',
     'vidoza.net',
     'mp4upload.com',
     'mixdrop.co', 'mixdrop.to',
@@ -168,20 +168,28 @@
     'threads.net'
   ];
 
+  // Exact hostname boundary check (prevents dropbox.com / box.com / netflix.com / firefox.com matching x.com)
+  function hostMatchesDomain(host, domain) {
+    if (!host || !domain) return false;
+    const h = host.toLowerCase();
+    const d = domain.toLowerCase();
+    return h === d || h.endsWith('.' + d);
+  }
+
   function detectPlatform() {
-    const host = location.hostname.toLowerCase();
-    if (host.includes('youtube.com') || host.includes('youtu.be')) return 'youtube';
-    if (host.includes('twitter.com') || host.includes('x.com')) return 'twitter';
-    if (host.includes('tiktok.com')) return 'tiktok';
-    if (host.includes('instagram.com') || host.includes('instagr.am')) return 'instagram';
-    if (host.includes('facebook.com') || host.includes('fb.com')) return 'facebook';
-    if (host.includes('reddit.com')) return 'reddit';
-    if (host.includes('twitch.tv')) return 'twitch';
-    if (host.includes('vimeo.com')) return 'vimeo';
-    if (host.includes('dailymotion.com')) return 'dailymotion';
-    if (host.includes('cinemana.shabakaty.com')) return 'cinemana';
-    if (host.includes('shahid.mbc.net') || host.includes('shahid.net')) return 'shahid';
-    return KNOWN_PLATFORMS.some(p => host.includes(p)) ? 'known_extractor' : 'generic';
+    const host = (location.hostname || '').toLowerCase();
+    if (hostMatchesDomain(host, 'youtube.com') || hostMatchesDomain(host, 'youtu.be') || hostMatchesDomain(host, 'youtube-nocookie.com')) return 'youtube';
+    if (hostMatchesDomain(host, 'twitter.com') || hostMatchesDomain(host, 'x.com')) return 'twitter';
+    if (hostMatchesDomain(host, 'tiktok.com')) return 'tiktok';
+    if (hostMatchesDomain(host, 'instagram.com') || hostMatchesDomain(host, 'instagr.am')) return 'instagram';
+    if (hostMatchesDomain(host, 'facebook.com') || hostMatchesDomain(host, 'fb.com') || hostMatchesDomain(host, 'fb.watch')) return 'facebook';
+    if (hostMatchesDomain(host, 'reddit.com') || hostMatchesDomain(host, 'v.redd.it')) return 'reddit';
+    if (hostMatchesDomain(host, 'twitch.tv')) return 'twitch';
+    if (hostMatchesDomain(host, 'vimeo.com')) return 'vimeo';
+    if (hostMatchesDomain(host, 'dailymotion.com') || hostMatchesDomain(host, 'dai.ly')) return 'dailymotion';
+    if (hostMatchesDomain(host, 'cinemana.shabakaty.com')) return 'cinemana';
+    if (hostMatchesDomain(host, 'shahid.mbc.net') || hostMatchesDomain(host, 'shahid.net')) return 'shahid';
+    return KNOWN_PLATFORMS.some(p => hostMatchesDomain(host, p)) ? 'known_extractor' : 'generic';
   }
 
   // ═══════ Clean & Sanitize Video Title ═══════
@@ -335,14 +343,28 @@
     return `https://www.instagram.com/${k}/${code}/`;
   }
 
+  function sanitizeInstagramPermalinkUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    try {
+      const u = new URL(rawUrl.trim());
+      if (u.protocol !== 'https:' || !hostMatchesDomain(u.hostname, 'instagram.com')) return null;
+      const m = u.pathname.match(/^\/(reel|reels|p|tv)\/([A-Za-z0-9_-]{9,15})\/?$/i);
+      if (!m) return null;
+      return normalizeIgPermalink(m[1], m[2]);
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function getInstagramPermalink(videoEl) {
     if (!videoEl) return null;
 
-    // 1. Direct dataset set by instagram_helper.js (runs in MAIN world)
+    // 1. Direct dataset set by instagram_helper.js (strictly validated to https://www.instagram.com)
     if (videoEl.dataset && videoEl.dataset.superidmUrl) {
-      return videoEl.dataset.superidmUrl;
+      const safe = sanitizeInstagramPermalinkUrl(videoEl.dataset.superidmUrl);
+      if (safe) return safe;
     }
-    if (videoEl.dataset && videoEl.dataset.superidmCode) {
+    if (videoEl.dataset && videoEl.dataset.superidmCode && /^[A-Za-z0-9_-]{9,15}$/.test(videoEl.dataset.superidmCode)) {
       return normalizeIgPermalink('reel', videoEl.dataset.superidmCode);
     }
 
@@ -358,7 +380,11 @@
           }
           if (payload && payload.reqId === reqId) {
             document.removeEventListener('superidm:response_reel_info', handler);
-            resolve(payload.url || (payload.code ? normalizeIgPermalink('reel', payload.code) : null));
+            const fromUrl = payload.url ? sanitizeInstagramPermalinkUrl(payload.url) : null;
+            const fromCode = (payload.code && /^[A-Za-z0-9_-]{9,15}$/.test(payload.code))
+              ? normalizeIgPermalink('reel', payload.code)
+              : null;
+            resolve(fromUrl || fromCode);
           }
         };
         document.addEventListener('superidm:response_reel_info', handler);
@@ -370,7 +396,7 @@
 
       document.dispatchEvent(new CustomEvent('superidm:request_reel_info', { detail: reqId }));
       const helperUrl = await helperPromise;
-      if (helperUrl && /\/(reel|reels|p|tv)\/[A-Za-z0-9_-]+/i.test(helperUrl)) {
+      if (helperUrl) {
         return helperUrl;
       }
     } catch (e) { }
@@ -500,12 +526,12 @@
     } catch (e) { }
 
     // 3. Smart platform & URL resolution
-    const host = location.hostname.toLowerCase();
-    const isKnownYtDlp = KNOWN_PLATFORMS.some(p => host.includes(p));
+    const host = (location.hostname || '').toLowerCase();
+    const isKnownYtDlp = KNOWN_PLATFORMS.some(p => hostMatchesDomain(host, p));
 
     if (platform === 'instagram') {
       const permalink = await getInstagramPermalink(videoEl);
-      if (permalink && /\/(reel|reels|p|tv)\/[A-Za-z0-9_-]{9,15}/i.test(permalink)) {
+      if (permalink && sanitizeInstagramPermalinkUrl(permalink)) {
         targetUrl = permalink;
       } else if (directSrc && !directSrc.startsWith('blob:')) {
         targetUrl = directSrc;
@@ -536,12 +562,17 @@
 
     showToast(`Starting download in SuperIDM...`);
 
+    // Inside cross-origin video embed iframes (e.g. player.vimeo.com), send embedding page as Referer
+    const effectiveReferrer = (window !== window.top && document.referrer && /^https?:/i.test(document.referrer))
+      ? document.referrer
+      : location.href;
+
     chrome.runtime.sendMessage({
       type: 'download_video',
       url: targetUrl,
       filename: filename,
       format: format || 'bestvideo+bestaudio/best',
-      referrer: location.href
+      referrer: effectiveReferrer
     }, (resp) => {
       if (chrome.runtime.lastError) {
         showToast(`❌ SuperIDM extension error`);
@@ -551,6 +582,21 @@
         showToast(`Downloading ${qualityLabel || 'Video'}: "${title.substring(0, 25)}..."`);
       } else {
         showToast(`❌ ${resp?.error || 'SuperIDM is not running'}`);
+      }
+    });
+  }
+
+  // Internal WeakMap binding badge/menu DOM nodes to trusted download callbacks
+  // so hostile webpages can NEVER trigger downloads via synthetic `.click()` events.
+  const trustedItemActions = new WeakMap();
+  const trustedBadgeMainActions = new WeakMap();
+
+  function closeAllOtherMenus(keepMenu) {
+    document.querySelectorAll('.' + MENU_CLASS + '.superidm-menu-visible').forEach(m => {
+      if (m !== keepMenu) {
+        m.classList.remove('superidm-menu-visible');
+        const b = m.closest('.' + BADGE_CLASS);
+        if (b) b.classList.remove('superidm-menu-open');
       }
     });
   }
@@ -588,14 +634,19 @@
       tSpan.textContent = tag;
       item.appendChild(nSpan);
       item.appendChild(tSpan);
-      item.addEventListener('click', (e) => {
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        e.preventDefault();
+      const triggerItem = () => {
         sendDownload(format, tag, videoEl);
         menu.classList.remove('superidm-menu-visible');
         const badge = menu.closest('.' + BADGE_CLASS);
         if (badge) badge.classList.remove('superidm-menu-open');
+      };
+      trustedItemActions.set(item, triggerItem);
+      item.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        triggerItem();
       });
       menu.appendChild(item);
     });
@@ -679,21 +730,29 @@
     const menu = createQualityMenu(videoEl);
     badge.appendChild(menu);
 
-    // Direct Download Click (Immediate download)
-    mainBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      e.preventDefault();
+    const triggerMain = () => {
       menu.classList.remove('superidm-menu-visible');
       badge.classList.remove('superidm-menu-open');
       sendDownload(isAudio ? 'bestaudio/best' : null, isAudio ? 'MP3' : 'Video', videoEl);
+    };
+    trustedBadgeMainActions.set(badge, triggerMain);
+
+    // Direct Download Click (Immediate download — strictly requires trusted user event)
+    mainBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      triggerMain();
     }, true);
 
     // Chevron Click (Toggle Quality Menu)
     chevBtn.addEventListener('click', (e) => {
+      if (!e.isTrusted) return;
       e.stopPropagation();
       e.stopImmediatePropagation();
       e.preventDefault();
+      closeAllOtherMenus(menu);
       const isOpen = menu.classList.toggle('superidm-menu-visible');
       badge.classList.toggle('superidm-menu-open', isOpen);
     }, true);
@@ -703,16 +762,16 @@
 
   // ═══════ Window Capture-Phase Interceptor ═══════
   // Instagram reels feeds place transparent tap-to-play overlays or gesture catchers.
-  // By intercepting events at window level during CAPTURE phase (useCapture = true),
-  // we catch clicks inside the SuperIDM badge before Instagram's listeners can stop them!
+  // By intercepting TRUSTED events at window level during CAPTURE phase and invoking internal
+  // WeakMap callbacks directly, hostile page scripts can never trigger downloads via synthetic clicks.
   ['click', 'pointerdown', 'mousedown'].forEach(eventType => {
     window.addEventListener(eventType, (e) => {
-      // Ignore synthetic events (e.g. our own mainBtn.click() / item.click()) to prevent recursion
       if (!e.isTrusted) return;
       const badges = document.querySelectorAll('.' + BADGE_CLASS);
       for (const badge of badges) {
-        if (badge.classList.contains('superidm-hidden') || badge.offsetParent === null || badge.style.display === 'none') continue;
+        if (!badge.isConnected || badge.classList.contains('superidm-hidden') || badge.offsetParent === null || badge.style.display === 'none') continue;
         const rect = badge.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
 
         const menu = badge.querySelector('.' + MENU_CLASS);
         const isMenuOpen = menu && menu.classList.contains('superidm-menu-visible');
@@ -729,6 +788,19 @@
           e.clientY >= rect.top && e.clientY <= rect.bottom;
 
         if (inBadge || inMenu) {
+          // Verify badge isn't hidden beneath a full-page modal/dialog overlay
+          if (document.elementsFromPoint) {
+            const stack = document.elementsFromPoint(e.clientX, e.clientY);
+            const topEl = stack[0];
+            if (topEl && !badge.contains(topEl)) {
+              const topZ = parseInt(getComputedStyle(topEl).zIndex, 10) || 0;
+              const isSiteModal = topEl.closest && topEl.closest('[role="dialog"], [aria-modal="true"], .modal');
+              if (isSiteModal && topZ >= 1000 && !isSiteModal.contains(badge)) {
+                continue;
+              }
+            }
+          }
+
           e.stopPropagation();
           e.stopImmediatePropagation();
           e.preventDefault();
@@ -739,7 +811,8 @@
               for (const item of items) {
                 const iRect = item.getBoundingClientRect();
                 if (e.clientY >= iRect.top && e.clientY <= iRect.bottom) {
-                  item.click();
+                  const fn = trustedItemActions.get(item);
+                  if (fn) fn();
                   return;
                 }
               }
@@ -749,13 +822,12 @@
             const chevron = badge.querySelector('.superidm-btn-chevron');
             const chevronRect = chevron ? chevron.getBoundingClientRect() : null;
             if (chevronRect && e.clientX >= chevronRect.left && e.clientX <= chevronRect.right) {
+              closeAllOtherMenus(menu);
               const open = menu.classList.toggle('superidm-menu-visible');
               badge.classList.toggle('superidm-menu-open', open);
             } else {
-              const mainBtn = badge.querySelector('.superidm-btn-main');
-              if (mainBtn) {
-                mainBtn.click();
-              }
+              const fn = trustedBadgeMainActions.get(badge);
+              if (fn) fn();
             }
           }
           return;
@@ -776,13 +848,13 @@
     });
   }
 
-  // ═══════ Platform-Specific Badge (YouTube, etc.) ═══════
+  // ═══════ Platform-Specific Badge (YouTube & Shorts) ═══════
   function attachPlatformBadge() {
     const platform = detectPlatform();
 
     if (platform === 'youtube') {
-      const player = document.querySelector('#movie_player, ytd-player');
-      if (player && !player.dataset.superidmBadge) {
+      const player = document.querySelector('#movie_player, #shorts-player, ytd-player');
+      if (player && (!player.dataset.superidmBadge || !player.querySelector('.' + BADGE_CLASS))) {
         player.dataset.superidmBadge = 'true';
         const container = player.querySelector('.html5-video-container') || player;
         const containerStyle = getComputedStyle(container);
@@ -801,17 +873,25 @@
         const menu = createQualityMenu(videoEl);
         badge.appendChild(menu);
 
-        mainBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          e.preventDefault();
+        const triggerYtMain = () => {
           menu.classList.remove('superidm-menu-visible');
           badge.classList.remove('superidm-menu-open');
           sendDownload(null, 'Video', videoEl);
+        };
+        trustedBadgeMainActions.set(badge, triggerYtMain);
+
+        mainBtn.addEventListener('click', (e) => {
+          if (!e.isTrusted) return;
+          e.stopPropagation();
+          e.preventDefault();
+          triggerYtMain();
         });
 
         chevBtn.addEventListener('click', (e) => {
+          if (!e.isTrusted) return;
           e.stopPropagation();
           e.preventDefault();
+          closeAllOtherMenus(menu);
           const isOpen = menu.classList.toggle('superidm-menu-visible');
           badge.classList.toggle('superidm-menu-open', isOpen);
         });
@@ -933,9 +1013,9 @@
   }
 
   function handleLinkClick(e) {
-    // Only intercept primary left-clicks when desktop app is connected and click interception is enabled
-    if (e.button !== 0) return;
-    if (!appConnected || extSettings.interceptClicks === false) return;
+    // CRITICAL SECURITY: ignore synthetic/programmatic clicks dispatched by untrusted page scripts or ad iframes!
+    if (!e.isTrusted || e.button !== 0) return;
+    if (!appConnected) return;
 
     // Find closest anchor tag
     const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
@@ -944,7 +1024,7 @@
     const href = anchor.href;
     if (!href) return;
 
-    // 1. Bypass Key: Alt key held down -> BYPASS SuperIDM (including browser download listener!)
+    // 1. Bypass Key: Alt + Click -> ALWAYS allow bypassing SuperIDM (even if Instant Click Interception is off!)
     if (e.altKey) {
       try {
         chrome.runtime.sendMessage({ type: 'bypass_url', url: href }, () => {
@@ -957,13 +1037,14 @@
     const hasDownloadAttr = anchor.hasAttribute('download');
     const downloadAttr = anchor.getAttribute('download');
 
-    // 2. Force Key: Ctrl + Shift + Click (or Cmd + Shift + Click on macOS) -> force download any http(s) link
-    // (Leaves standard Ctrl+Click untouched for opening links in a new tab, and respects Excluded Domains.)
+    // 2. Force Key: Ctrl + Shift + Click -> force download ANY http(s) link (images, docs, programs, videos)
+    //    even if automatic Instant Click Interception is disabled!
     const forceIntercept = (e.ctrlKey || e.metaKey) && e.shiftKey &&
       /^https?:/i.test(href) && !isUrlExcluded(href);
 
-    if (!forceIntercept && !shouldInterceptUrl(href, hasDownloadAttr)) {
-      return;
+    if (!forceIntercept) {
+      if (extSettings.interceptClicks === false) return;
+      if (!shouldInterceptUrl(href, hasDownloadAttr)) return;
     }
 
     // Intercept: Prevent default navigation and internal browser download

@@ -194,18 +194,6 @@ impl MediaExtractor {
         }
     }
 
-    /// Check if a URL belongs to a media stream or streaming platform
-    pub fn is_media_url(url: &str) -> bool {
-        let u = url.to_lowercase();
-        u.contains("youtube.com") || u.contains("youtu.be") ||
-        u.contains("cinemana.shabakaty.com") ||
-        u.contains("tiktok.com") || u.contains("vimeo.com") ||
-        u.contains("dailymotion.com") || u.contains("facebook.com") ||
-        u.contains("fb.com") || u.contains("instagram.com") ||
-        u.contains("twitter.com") || u.contains("x.com") ||
-        u.contains(".m3u8") || u.contains(".mpd")
-    }
-
     /// Global async mutex serializing all component bootstrap and update operations
     /// (yt-dlp, qjs/deno, ffmpeg) so concurrent tasks never clobber temp files or download
     /// the same binary simultaneously.
@@ -216,19 +204,29 @@ impl MediaExtractor {
 
     /// Locate a bundled helper executable (`yt-dlp.exe`, `qjs.exe`, `ffmpeg.exe`) across
     /// MSIX, NSIS, Portable, and development directory layouts.
+    /// Defends against Portable binary planting when running from `Downloads\` or `%TEMP%`.
     fn find_bundled_file(filename: &str, min_size: u64) -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let app_dir = exe.parent()?;
-        let mut candidates = vec![
-            app_dir.join(filename),
-            app_dir.join("bin").join(filename),
-            app_dir.join("resources").join(filename),
-            app_dir.join("_up_").join("msix_build").join(filename),
-        ];
-        if let Some(parent) = app_dir.parent() {
-            candidates.push(parent.join("msix_build").join(filename));
-            if let Some(grand) = parent.parent() {
-                candidates.push(grand.join("msix_build").join(filename));
+        let is_untrusted_dir = [dirs::download_dir(), Some(std::env::temp_dir())]
+            .into_iter()
+            .flatten()
+            .any(|d| {
+                let a = std::fs::canonicalize(app_dir).unwrap_or_else(|_| app_dir.to_path_buf());
+                let b = std::fs::canonicalize(&d).unwrap_or(d);
+                a == b
+            });
+        let mut candidates = Vec::new();
+        if !is_untrusted_dir {
+            candidates.push(app_dir.join(filename));
+            candidates.push(app_dir.join("bin").join(filename));
+            candidates.push(app_dir.join("resources").join(filename));
+            candidates.push(app_dir.join("_up_").join("msix_build").join(filename));
+            if let Some(parent) = app_dir.parent() {
+                candidates.push(parent.join("msix_build").join(filename));
+                if let Some(grand) = parent.parent() {
+                    candidates.push(grand.join("msix_build").join(filename));
+                }
             }
         }
         for p in candidates {
@@ -305,10 +303,11 @@ impl MediaExtractor {
         "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp.exe",
     ];
 
-    /// Query GitHub API for latest yt-dlp release tag and ordered download URLs.
-    async fn resolve_ytdlp_release(client: &Client) -> (Option<String>, Vec<String>) {
+    /// Query GitHub API for latest yt-dlp release tag, trusted download URLs, and optional SHA2-256SUMS URL.
+    async fn resolve_ytdlp_release(client: &Client) -> (Option<String>, Vec<String>, Option<String>) {
         let mut urls = Vec::new();
         let mut latest_tag: Option<String> = None;
+        let mut sums_url: Option<String> = None;
         let api_req = client
             .get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
             .header("User-Agent", format!("SuperIDM-Core/{}", env!("CARGO_PKG_VERSION")))
@@ -322,9 +321,13 @@ impl MediaExtractor {
                     }
                     if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
                         for asset in assets {
-                            if asset.get("name").and_then(|n| n.as_str()) == Some("yt-dlp.exe") {
-                                if let Some(dl) = asset.get("browser_download_url").and_then(|u| u.as_str()) {
+                            let name = asset.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                            if let Some(dl) = asset.get("browser_download_url").and_then(|u| u.as_str()) {
+                                let trusted = dl.starts_with("https://github.com/yt-dlp/yt-dlp/releases/download/");
+                                if trusted && name == "yt-dlp.exe" {
                                     urls.push(dl.to_string());
+                                } else if trusted && name == "SHA2-256SUMS" {
+                                    sums_url = Some(dl.to_string());
                                 }
                             }
                         }
@@ -335,7 +338,62 @@ impl MediaExtractor {
         for fallback in Self::YTDLP_URLS {
             urls.push(fallback.to_string());
         }
-        (latest_tag, urls)
+        (latest_tag, urls, sums_url)
+    }
+
+    /// Verify downloaded `yt-dlp.exe` against the official `SHA2-256SUMS` file BEFORE executing it.
+    async fn verify_ytdlp_sha256(client: &Client, file_path: &std::path::Path, sums_url: Option<&str>) -> Result<(), String> {
+        let Some(url) = sums_url else {
+            return Ok(());
+        };
+        let Ok(Ok(resp)) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            client.get(url).header("User-Agent", format!("SuperIDM-Core/{}", env!("CARGO_PKG_VERSION"))).send(),
+        ).await else {
+            return Ok(());
+        };
+        if !resp.status().is_success() {
+            return Ok(());
+        }
+        let Ok(body) = resp.text().await else {
+            return Ok(());
+        };
+        let expected_hex = body.lines().find_map(|line| {
+            let mut parts = line.split_whitespace();
+            let hash = parts.next()?;
+            let name = parts.next()?;
+            if name == "yt-dlp.exe" && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                Some(hash.to_ascii_lowercase())
+            } else {
+                None
+            }
+        });
+        let Some(expected) = expected_hex else {
+            return Ok(());
+        };
+        let p = file_path.to_path_buf();
+        let actual = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            use sha2::{Digest, Sha256};
+            use std::io::Read;
+            let mut f = std::fs::File::open(&p).map_err(|e| format!("Failed opening binary for SHA-256: {}", e))?;
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = f.read(&mut buf).map_err(|e| format!("Failed hashing binary: {}", e))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            Ok(hex::encode(hasher.finalize()))
+        })
+        .await
+        .map_err(|e| format!("SHA-256 worker failed: {}", e))??;
+
+        if actual != expected {
+            return Err(format!("yt-dlp.exe SHA-256 mismatch (expected {}, got {})", &expected[..12], &actual[..12]));
+        }
+        Ok(())
     }
 
     /// Robust component downloader used for yt-dlp / FFmpeg / QuickJS / Deno bootstrap.
@@ -442,10 +500,14 @@ impl MediaExtractor {
 
             eprintln!("[SuperIDM] Downloading standalone media extractor core to: {:?}", local_bin);
             let tmp_bin = local_bin.with_extension(format!("exe.{}.tmp", uuid::Uuid::new_v4()));
-            let (_, urls) = Self::resolve_ytdlp_release(client).await;
+            let (_, urls, sums_url) = Self::resolve_ytdlp_release(client).await;
             Self::fetch_component(client, &urls, &tmp_bin, 15_000_000)
                 .await
                 .map_err(|e| format!("Failed to download video extractor core: {}", e))?;
+            if let Err(e) = Self::verify_ytdlp_sha256(client, &tmp_bin, sums_url.as_deref()).await {
+                let _ = tokio::fs::remove_file(&tmp_bin).await;
+                return Err(e);
+            }
             if Self::verify_ytdlp_binary(&tmp_bin).is_none() {
                 let _ = tokio::fs::remove_file(&tmp_bin).await;
                 return Err("Downloaded video extractor failed binary verification".to_string());
@@ -480,7 +542,7 @@ impl MediaExtractor {
         }
 
         let current_ver = Self::find_ytdlp_binary().and_then(|p| Self::verify_ytdlp_binary(&p));
-        let (latest_tag, urls) = Self::resolve_ytdlp_release(client).await;
+        let (latest_tag, urls, sums_url) = Self::resolve_ytdlp_release(client).await;
 
         if let (Some(ref cur), Some(ref latest)) = (&current_ver, &latest_tag) {
             if compare_dot_versions(cur, latest) != std::cmp::Ordering::Less {
@@ -493,6 +555,11 @@ impl MediaExtractor {
 
         match Self::fetch_component(client, &urls, &tmp_bin, 15_000_000).await {
             Ok(()) => {
+                // Verify cryptographic SHA-256 BEFORE executing the downloaded binary
+                if let Err(e) = Self::verify_ytdlp_sha256(client, &tmp_bin, sums_url.as_deref()).await {
+                    let _ = tokio::fs::remove_file(&tmp_bin).await;
+                    return Err(e);
+                }
                 // Verify the new binary BEFORE touching the working copy
                 let tmp_for_verify = tmp_bin.clone();
                 let verified_ver = tokio::task::spawn_blocking(move || {
@@ -940,132 +1007,169 @@ impl MediaExtractor {
         None
     }
 
-    /// Extract a clean HTTP/HTTPS URL from markdown links e.g. [Title](https://...) or raw text.
+    /// Strictly validate that a target URL is a real HTTP/HTTPS URL (blocks argument injection
+    /// such as `--config-locations=...` or non-HTTP schemes like `file://` / `javascript:`).
+    pub fn validate_http_url(raw: &str) -> Result<String, String> {
+        let cleaned = Self::clean_target_url(raw);
+        let t = cleaned.trim();
+        if t.is_empty() || t.starts_with('-') || t.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err("Invalid URL: only valid HTTP and HTTPS URLs are permitted".to_string());
+        }
+        let parsed = reqwest::Url::parse(t)
+            .map_err(|_| "Invalid URL format; expected http:// or https://".to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err("Unsupported URL scheme; only http:// and https:// are permitted".to_string());
+        }
+        Ok(parsed.to_string())
+    }
+
+    /// Exact hostname boundary matcher (prevents `dropbox.com` / `linux.com` matching `x.com`).
+    pub fn host_matches_domain(url: &str, domain: &str) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+            return false;
+        };
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        let h = host.to_ascii_lowercase();
+        let d = domain.to_ascii_lowercase();
+        h == d || h.ends_with(&format!(".{}", d))
+    }
+
+    /// Extract a clean HTTP/HTTPS URL from markdown links e.g. [Title](https://...) or raw text,
+    /// preserving balanced parentheses inside valid URLs (e.g. Wikipedia/archive filenames).
     pub fn clean_target_url(raw: &str) -> String {
         let trimmed = raw.trim();
         // 1. Markdown link format: [title](url)
         if let Some(start) = trimmed.find("](") {
             if let Some(end) = trimmed[start + 2..].find(')') {
                 let inner = &trimmed[start + 2..start + 2 + end];
-                if inner.starts_with("http://") || inner.starts_with("https://") {
+                let inner_low = inner.to_ascii_lowercase();
+                if inner_low.starts_with("http://") || inner_low.starts_with("https://") {
                     return inner.trim().to_string();
                 }
             }
         }
-        // 2. Text containing URL
-        if let Some(pos) = trimmed.find("https://").or_else(|| trimmed.find("http://")) {
+        // 2. Text containing URL (case-insensitive scheme search)
+        let low = trimmed.to_ascii_lowercase();
+        if let Some(pos) = low.find("https://").or_else(|| low.find("http://")) {
             let after = &trimmed[pos..];
             let mut end_pos = after
-                .find(|c: char| c.is_whitespace() || c == ')' || c == ']' || c == '"' || c == '\'')
+                .find(|c: char| c.is_whitespace() || c == ']' || c == '"' || c == '\'' || c == '<' || c == '>')
                 .unwrap_or(after.len());
             // Guard against accidental double-paste (e.g. "https://...start_radio=1https://...")
-            // where the second scheme is not an embedded `=https://` query parameter value.
-            let scheme_skip = if after.starts_with("https://") { 8 } else { 7 };
+            // while keeping valid archive/proxy paths (`.../https://...`) and `=https://` query params.
+            let after_low = after[..end_pos].to_ascii_lowercase();
+            let scheme_skip = if after_low.starts_with("https://") { 8 } else { 7 };
             if end_pos > scheme_skip {
-                let tail = &after[scheme_skip..end_pos];
+                let tail = &after_low[scheme_skip..];
                 for marker in ["https://", "http://"] {
                     if let Some(dup_rel) = tail.find(marker) {
                         let dup_idx = scheme_skip + dup_rel;
                         let prev = after[..dup_idx].chars().last().unwrap_or(' ');
-                        if prev != '=' {
+                        if prev != '=' && prev != '/' {
                             end_pos = end_pos.min(dup_idx);
                         }
                     }
                 }
             }
-            return after[..end_pos].to_string();
+            // Trim only UNBALANCED trailing `)` characters (preserves valid URLs like `file_(2026).zip`)
+            let mut candidate = &after[..end_pos];
+            while candidate.ends_with(')') {
+                let opens = candidate.bytes().filter(|&b| b == b'(').count();
+                let closes = candidate.bytes().filter(|&b| b == b')').count();
+                if closes > opens {
+                    candidate = &candidate[..candidate.len() - 1];
+                } else {
+                    break;
+                }
+            }
+            return candidate.to_string();
         }
         trimmed.to_string()
     }
 
     /// Check if a URL is from a known video/media platform that requires signature/token extraction.
-    /// Comprehensive list of video/audio platforms supported via yt-dlp.
-    /// yt-dlp supports 1000+ sites; this list covers the major ones for UI routing.
+    /// Uses strict hostname boundary matching so file hosts (`dropbox.com`, `box.com`, `linux.com`,
+    /// `firefox.com`, `nginx.com`) are NEVER misclassified as `x.com` or `ok.ru`.
     pub fn is_platform_url(url: &str) -> bool {
         let cleaned = Self::clean_target_url(url);
-        let u = cleaned.to_lowercase();
-        // --- Major Video Platforms ---
-        u.contains("youtube.com") || u.contains("youtu.be") || u.contains("youtube-nocookie.com")
-            || u.contains("tiktok.com")
-            || u.contains("vimeo.com") || u.contains("player.vimeo.com")
-            || u.contains("twitter.com") || u.contains("x.com")
-            || ((u.contains("instagram.com") || u.contains("instagr.am")) && (
-                u.contains("/reel/") || u.contains("/p/") || u.contains("/tv/") || u.contains("/share/")
-                || (u.contains("/reels/") && !u.ends_with("/reels/") && !u.ends_with("/reels") && u.split("/reels/").nth(1).map(|s| !s.trim_matches('/').is_empty()).unwrap_or(false))
-            ))
-            || u.contains("facebook.com") || u.contains("fb.watch") || u.contains("fb.gg")
-            || u.contains("dailymotion.com") || u.contains("dai.ly")
-            || u.contains("bilibili.com") || u.contains("b23.tv")
-            || u.contains("twitch.tv") || u.contains("clips.twitch.tv")
-            || u.contains("reddit.com") || u.contains("v.redd.it")
-            // --- Streaming & Live ---
-            || u.contains("kick.com")
-            || u.contains("rumble.com")
-            || u.contains("odysee.com") || u.contains("lbry.tv")
-            || u.contains("bitchute.com")
-            || u.contains("rutube.ru")
-            || u.contains("ok.ru") || u.contains("odnoklassniki.ru")
-            || u.contains("vk.com") || u.contains("vk.video")
-            || u.contains("coub.com")
-            || u.contains("nimo.tv")
-            // --- Audio Platforms ---
-            || u.contains("soundcloud.com")
-            || u.contains("bandcamp.com")
-            || u.contains("audiomack.com")
-            || u.contains("mixcloud.com")
-            // --- News & Education ---
-            || u.contains("ted.com")
-            || u.contains("cnn.com")
-            || u.contains("bbc.co.uk") || u.contains("bbc.com")
-            || u.contains("aljazeera.com") || u.contains("aljazeera.net")
-            // --- Asian Platforms ---
-            || u.contains("nicovideo.jp") || u.contains("nico.ms")
-            || u.contains("weibo.com")
-            || u.contains("iqiyi.com")
-            || u.contains("youku.com")
-            || u.contains("v.qq.com")
-            || u.contains("mgtv.com")
-            // --- Arab Platforms ---
-            || u.contains("shahid.mbc.net") || u.contains("shahid.net")
-            || u.contains("cinemana.shabakaty.com")
-            || u.contains("anghami.com")
-            // --- File/Video Hosting ---
-            || u.contains("streamable.com")
-            || u.contains("vidio.com")
-            || u.contains("loom.com")
-            || u.contains("clipchamp.com")
-            || u.contains("streamtape.com") || u.contains("streamlare.com")
-            || u.contains("doodstream.com") || u.contains("dood.")
-            || u.contains("vidoza.net")
-            || u.contains("mp4upload.com")
-            || u.contains("mixdrop.co") || u.contains("mixdrop.to")
-            // --- Sports ---
-            || u.contains("espn.com")
-            || u.contains("mlb.com")
-            // --- Misc Popular ---
-            || u.contains("pinterest.com") || u.contains("pin.it")
-            || u.contains("tumblr.com")
-            || u.contains("imgur.com")
-            || u.contains("9gag.com")
-            || u.contains("linkedin.com")
-            || u.contains("snapchat.com")
-            || u.contains("threads.net")
+        let Ok(parsed) = reqwest::Url::parse(cleaned.trim()) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return false;
+        }
+        let Some(raw_host) = parsed.host_str() else {
+            return false;
+        };
+        let h = raw_host.to_ascii_lowercase();
+        let has_domain = |d: &str| h == d || h.ends_with(&format!(".{}", d));
+
+        if has_domain("instagram.com") || has_domain("instagr.am") {
+            let p = parsed.path().to_ascii_lowercase();
+            return p.contains("/reel/")
+                || p.contains("/p/")
+                || p.contains("/tv/")
+                || p.contains("/share/")
+                || (p.contains("/reels/")
+                    && !p.ends_with("/reels/")
+                    && !p.ends_with("/reels")
+                    && p.split("/reels/").nth(1).map(|s| !s.trim_matches('/').is_empty()).unwrap_or(false));
+        }
+
+        const PLATFORMS: &[&str] = &[
+            // Major Video Platforms
+            "youtube.com", "youtu.be", "youtube-nocookie.com",
+            "tiktok.com", "vm.tiktok.com", "vt.tiktok.com",
+            "vimeo.com",
+            "twitter.com", "x.com",
+            "facebook.com", "fb.watch", "fb.gg",
+            "dailymotion.com", "dai.ly",
+            "bilibili.com", "b23.tv",
+            "twitch.tv",
+            "reddit.com", "v.redd.it",
+            // Streaming & Live
+            "kick.com", "rumble.com", "odysee.com", "lbry.tv", "bitchute.com",
+            "rutube.ru", "ok.ru", "odnoklassniki.ru", "vk.com", "vk.video", "coub.com", "nimo.tv",
+            // Audio Platforms
+            "soundcloud.com", "bandcamp.com", "audiomack.com", "mixcloud.com",
+            // News & Education
+            "ted.com", "cnn.com", "bbc.co.uk", "bbc.com", "aljazeera.com", "aljazeera.net",
+            // Asian Platforms
+            "nicovideo.jp", "nico.ms", "weibo.com", "iqiyi.com", "youku.com", "v.qq.com", "mgtv.com",
+            // Arab Platforms
+            "shahid.mbc.net", "shahid.net", "cinemana.shabakaty.com", "anghami.com",
+            // Video Hosting
+            "streamable.com", "vidio.com", "loom.com", "clipchamp.com",
+            "streamtape.com", "streamlare.com", "doodstream.com", "dood.watch", "dood.to", "dood.la", "dood.so", "dood.ws",
+            "vidoza.net", "mp4upload.com", "mixdrop.co", "mixdrop.to",
+            // Sports & Social
+            "espn.com", "mlb.com", "pinterest.com", "pin.it", "tumblr.com",
+            "imgur.com", "9gag.com", "linkedin.com", "snapchat.com", "threads.net",
+        ];
+        PLATFORMS.iter().any(|d| has_domain(d))
     }
 
-    /// Check if a URL or filename points to a direct downloadable file (not a streaming video).
-    /// If it looks like a direct file, we use our multi-connection HTTP engine.
-    /// If it looks like a streaming media platform, we try yt-dlp first.
+    /// Check if a URL or filename points to a direct downloadable file (programs, archives,
+    /// images, documents, fonts, packages — NOT streaming webpages).
+    /// Direct files ALWAYS route to the multi-connection HTTP engine across ALL global sites.
     pub fn is_likely_direct_file(name_or_url: &str) -> bool {
-        let u = name_or_url.to_lowercase();
-        let path = u.split('?').next().unwrap_or(&u);
+        let u = name_or_url.to_ascii_lowercase();
+        let path = u.split(['?', '#']).next().unwrap_or(&u);
         let direct_exts = [
-            ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz",
-            ".exe", ".msi", ".dmg", ".deb", ".rpm", ".appimage",
-            ".iso", ".img",
+            // Archives & Disk Images
+            ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".lz4", ".iso", ".img",
+            // Programs, Installers & Packages
+            ".exe", ".msi", ".msix", ".appx", ".dmg", ".pkg", ".deb", ".rpm", ".appimage",
+            ".apk", ".xapk", ".ipa", ".aab", ".jar", ".whl", ".vsix", ".bin", ".dat", ".cab",
+            // Documents & eBooks
             ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-            ".apk", ".ipa", ".aab",
-            ".torrent",
-            ".bin", ".dat", ".cab",
+            ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv", ".epub", ".mobi",
+            // Images & Design Assets
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp", ".ico", ".avif", ".tif", ".tiff", ".psd", ".ai", ".eps",
+            // Fonts & Torrents
+            ".ttf", ".otf", ".woff2", ".torrent",
         ];
         direct_exts.iter().any(|ext| path.ends_with(ext))
     }
@@ -1114,9 +1218,9 @@ impl MediaExtractor {
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<std::path::PathBuf, String> {
         // Resolve Shabakaty Cinemana page URLs to their direct video stream URL first
-        let mut effective_url = Self::clean_target_url(url);
+        let mut effective_url = Self::validate_http_url(url)?;
         let mut effective_filename = custom_filename.map(|s| s.to_string());
-        if effective_url.contains("cinemana.shabakaty.com") {
+        if Self::host_matches_domain(&effective_url, "cinemana.shabakaty.com") {
             if let Ok(info) = Self::extract_cinemana_info(client, &effective_url).await {
                 if let Some(stream_u) = info
                     .formats
@@ -1252,12 +1356,57 @@ impl MediaExtractor {
         out
     }
 
+    /// Extract `Cookie` header into a domain-scoped temporary Netscape cookiejar file so
+    /// cookies are NEVER exposed on `yt-dlp`'s command line or leaked to third-party CDN hosts.
+    fn write_temp_netscape_cookies(url: &str, headers: &[(String, String)]) -> Option<tempfile::NamedTempFile> {
+        let raw_cookie = headers
+            .iter()
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case("cookie"))
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty() && !v.contains('\r') && !v.contains('\n'))?;
+        let parsed = reqwest::Url::parse(url).ok()?;
+        let host = parsed.host_str()?.to_ascii_lowercase();
+        let secure = if parsed.scheme() == "https" { "TRUE" } else { "FALSE" };
+        // Scope to registrable-style parent domain for common multi-subdomain platforms (e.g. www.instagram.com -> .instagram.com)
+        let labels: Vec<&str> = host.split('.').collect();
+        let domain = if labels.len() >= 2 && !host.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            format!(".{}.{}", labels[labels.len() - 2], labels[labels.len() - 1])
+        } else {
+            host
+        };
+        let mut content = String::from("# Netscape HTTP Cookie File\n");
+        let mut count = 0usize;
+        for part in raw_cookie.split(';') {
+            let trimmed = part.trim();
+            if let Some((name, val)) = trimmed.split_once('=') {
+                let n = name.trim();
+                let v = val.trim();
+                if !n.is_empty() && !n.contains('\t') && !v.contains('\t') {
+                    content.push_str(&format!("{}\tTRUE\t/\t{}\t0\t{}\t{}\n", domain, secure, n, v));
+                    count += 1;
+                }
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        let mut tmp = tempfile::Builder::new()
+            .prefix("superidm_ck_")
+            .suffix(".txt")
+            .tempfile()
+            .ok()?;
+        use std::io::Write;
+        tmp.write_all(content.as_bytes()).ok()?;
+        let _ = tmp.flush();
+        Some(tmp)
+    }
+
     async fn kill_process_tree(child: &mut tokio::process::Child) {
         if let Some(pid) = child.id() {
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
-                let mut tk = Command::new("taskkill");
+                let mut tk = Command::new(crate::engine::system_binary_path("taskkill.exe"));
                 tk.args(["/F", "/T", "/PID", &pid.to_string()]);
                 tk.creation_flags(0x08000000);
                 let _ = tokio::task::spawn_blocking(move || {
@@ -1382,11 +1531,21 @@ impl MediaExtractor {
             dest_dir.join("%(title)s.%(ext)s").to_string_lossy().to_string()
         };
 
-        let clean_url = Self::clean_target_url(url);
+        let clean_url = Self::validate_http_url(url)?;
+        // Reject format strings that could be interpreted as CLI options
+        let safe_format_arg = if format_arg_str.trim().starts_with('-')
+            || format_arg_str.contains('\r')
+            || format_arg_str.contains('\n')
+        {
+            "best".to_string()
+        } else {
+            format_arg_str
+        };
 
         let mut cmd = tokio::process::Command::new(bin);
-        cmd.arg("-f")
-            .arg(&format_arg_str)
+        cmd.arg("--ignore-config")
+            .arg("-f")
+            .arg(&safe_format_arg)
             .arg("-o")
             .arg(&output_template)
             .arg("--no-playlist")
@@ -1420,16 +1579,25 @@ impl MediaExtractor {
             cmd.arg("--ffmpeg-location").arg(ffmpeg_bin.to_string_lossy().to_string());
             if let Some(parent_dir) = ffmpeg_bin.parent() {
                 if let Ok(current_path) = std::env::var("PATH") {
-                    cmd.env("PATH", format!("{};{}", parent_dir.to_string_lossy(), current_path));
+                    let sep = if cfg!(windows) { ";" } else { ":" };
+                    cmd.env("PATH", format!("{}{}{}", parent_dir.to_string_lossy(), sep, current_path));
                 }
             }
         }
 
+        // Pass Cookie via domain-scoped temporary Netscape file (never on CLI argv), and safe headers via --add-header
+        let _cookie_guard = Self::write_temp_netscape_cookies(&clean_url, extra_headers);
+        if let Some(ref ck_file) = _cookie_guard {
+            cmd.arg("--cookies").arg(ck_file.path());
+        }
         for (name, value) in Self::ytdlp_header_pairs(&clean_url, extra_headers) {
-            cmd.arg("--add-header").arg(format!("{}:{}", name, value));
+            if !name.eq_ignore_ascii_case("cookie") {
+                cmd.arg("--add-header").arg(format!("{}:{}", name, value));
+            }
         }
 
-        cmd.arg(&clean_url);
+        // `--` strictly terminates option parsing so URLs can never inject CLI flags
+        cmd.arg("--").arg(&clean_url);
 
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
@@ -1734,15 +1902,17 @@ impl MediaExtractor {
                 .as_ref()
                 .and_then(|fp| fp.file_name().and_then(|n| n.to_str()))
                 .map(|fname| {
-                    if let Some(idx) = fname.rfind(".f") {
-                        fname[..idx].to_string()
-                    } else {
-                        std::path::Path::new(fname)
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(fname)
-                            .to_string()
+                    let base_stem = std::path::Path::new(fname)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(fname);
+                    if let Some(idx) = base_stem.rfind(".f") {
+                        let digits = &base_stem[idx + 2..];
+                        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+                            return base_stem[..idx].to_string();
+                        }
                     }
+                    base_stem.to_string()
                 })
                 .or(custom_stem);
 
@@ -1754,18 +1924,22 @@ impl MediaExtractor {
             }
 
             let final_pb = match final_path {
-                Some(fp) if fp.exists() => fp,
+                Some(fp) if fp.is_file() => fp,
                 _ => Self::find_newest_media_file_since(dest_dir, Some(started_at))
                     .await
                     .unwrap_or_else(|| dest_dir.to_path_buf()),
             };
-            let disk_bytes = if let Ok(meta) = tokio::fs::metadata(&final_pb).await {
-                meta.len()
+            let disk_bytes = if final_pb.is_file() {
+                tokio::fs::metadata(&final_pb).await.map(|m| m.len()).unwrap_or(0)
             } else {
                 0
             };
             let reported_total = if disk_bytes > 0 { disk_bytes } else { total_bytes };
-            let fname = final_pb.file_name().map(|n| n.to_string_lossy().to_string());
+            let fname = if final_pb.is_file() {
+                final_pb.file_name().map(|n| n.to_string_lossy().to_string())
+            } else {
+                None
+            };
             let _ = progress_tx.send((1.0, 0.0, reported_total, reported_total, 0.0, true, fname)).await;
             Ok(final_pb)
         } else {
@@ -1841,15 +2015,18 @@ impl MediaExtractor {
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let path = entry.path();
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    let lower = name.to_lowercase();
+                    // Use ASCII-only lowercase so UTF-8 byte offsets map 1:1 to `name` (prevents panic on Unicode chars like 'İ')
+                    let lower = name.to_ascii_lowercase();
                     let extract_part_info = |exts: &[&str]| -> Option<(String, String)> {
                         for ext in exts {
                             if let Some(stem_with_fmt) = lower.strip_suffix(&format!(".{}", ext)) {
                                 if let Some(i) = stem_with_fmt.rfind(".f") {
                                     let digits = &stem_with_fmt[i + 2..];
-                                    if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '-') {
-                                        let orig_base = &name[..i];
-                                        return Some((orig_base.to_string(), digits.to_string()));
+                                    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+                                        if name.is_char_boundary(i) {
+                                            let orig_base = &name[..i];
+                                            return Some((orig_base.to_string(), digits.to_string()));
+                                        }
                                     }
                                 }
                             }
@@ -1974,13 +2151,30 @@ impl MediaExtractor {
         }
     }
 
+    /// Read an HTTP response body into UTF-8 text with a hard byte cap (prevents OOM on huge binary links).
+    async fn read_capped_text(mut resp: reqwest::Response, max_bytes: usize) -> Result<String, String> {
+        let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Failed reading response body: {}", e))? {
+            let remaining = max_bytes.saturating_sub(buf.len());
+            if remaining == 0 {
+                break;
+            }
+            let take = chunk.len().min(remaining);
+            buf.extend_from_slice(&chunk[..take]);
+            if buf.len() >= max_bytes {
+                break;
+            }
+        }
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+
     /// Extract media information and available formats from any webpage or video URL.
     pub async fn extract_info(client: &Client, url: &str) -> Result<MediaExtractionInfo, String> {
-        let clean_url_str = Self::clean_target_url(url);
+        let clean_url_str = Self::validate_http_url(url)?;
         let clean_url = clean_url_str.as_str();
 
         // 1. Cinemana Shabakaty special extractor
-        if clean_url.contains("cinemana.shabakaty.com") {
+        if Self::host_matches_domain(clean_url, "cinemana.shabakaty.com") {
             if let Ok(info) = Self::extract_cinemana_info(client, clean_url).await {
                 return Ok(info);
             }
@@ -2013,7 +2207,7 @@ impl MediaExtractor {
 
     /// Extract items in a video/media playlist (e.g. YouTube playlist, channel, course, album)
     pub async fn extract_playlist_info(client: &Client, url: &str) -> Result<PlaylistExtractionInfo, String> {
-        let clean_url_str = Self::clean_target_url(url);
+        let clean_url_str = Self::validate_http_url(url)?;
         let clean_url = clean_url_str.as_str();
 
         let _ = Self::ensure_ytdlp_binary(client).await;
@@ -2027,7 +2221,8 @@ impl MediaExtractor {
 
         let output = tokio::task::spawn_blocking(move || {
             let mut cmd = Command::new(bin);
-            cmd.arg("-J")
+            cmd.arg("--ignore-config")
+                .arg("-J")
                 .arg("--flat-playlist")
                 .arg("--no-warnings")
                 .arg("--socket-timeout")
@@ -2038,7 +2233,7 @@ impl MediaExtractor {
             if let Some(rt) = rt_arg {
                 cmd.arg("--js-runtimes").arg(rt);
             }
-            cmd.arg(&clean_owned);
+            cmd.arg("--").arg(&clean_owned);
 
             #[cfg(target_os = "windows")]
             {
@@ -2063,7 +2258,7 @@ impl MediaExtractor {
                 .or_else(|| err_msg.lines().rev().find(|l| !l.trim().is_empty()))
                 .unwrap_or("Playlist unavailable or invalid URL")
                 .trim();
-            record_engine_log(format!("[playlist] extraction failed for {} | {}", clean_url, first_line));
+            record_engine_log(format!("[playlist] extraction failed for {} | {}", crate::engine::redact_sensitive_url(clean_url), first_line));
             return Err(first_line.to_string());
         }
 
@@ -2184,19 +2379,23 @@ impl MediaExtractor {
             return Err("Could not parse Cinemana video ID".into());
         };
 
-        if target_id.is_empty() {
-            return Err("Empty Cinemana video ID".into());
+        if target_id.is_empty() || target_id.len() > 20 || !target_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Invalid Cinemana video ID".into());
         }
 
         let api_url = format!("https://cinemana.shabakaty.com/api/android/videoFiles/id/{}", target_id);
-        let resp = client
-            .get(&api_url)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .header("Accept", "application/json, text/plain, */*")
-            .header("Referer", "https://cinemana.shabakaty.com/")
-            .send()
-            .await
-            .map_err(|e| format!("Cinemana API request failed: {}", e))?;
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            client
+                .get(&api_url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Referer", "https://cinemana.shabakaty.com/")
+                .send(),
+        )
+        .await
+        .map_err(|_| "Cinemana API request timed out".to_string())?
+        .map_err(|e| format!("Cinemana API request failed: {}", e))?;
 
         let json: Value = resp.json().await.map_err(|e| format!("Invalid JSON from Cinemana: {}", e))?;
 
@@ -2226,10 +2425,13 @@ impl MediaExtractor {
             }
         }
 
-        // Also fetch title from the main webpage if possible
+        // Also fetch title from the main webpage if possible (bounded timeout + 2 MB body cap)
         let mut title = "Cinemana Video".to_string();
-        if let Ok(page_resp) = client.get(url).header("User-Agent", DEFAULT_USER_AGENT).send().await {
-            if let Ok(html) = page_resp.text().await {
+        if let Ok(Ok(page_resp)) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            client.get(url).header("User-Agent", DEFAULT_USER_AGENT).send(),
+        ).await {
+            if let Ok(html) = Self::read_capped_text(page_resp, 2 * 1024 * 1024).await {
                 if let Some(t) = Self::extract_meta_or_title(&html) {
                     title = t.replace(" - سينمانا", "").replace(" - Cinemana", "").trim().to_string();
                 }
@@ -2255,13 +2457,14 @@ impl MediaExtractor {
 
     /// Invoke `yt-dlp` CLI to extract clean JSON metadata.
     fn extract_with_ytdlp(url: &str) -> Result<MediaExtractionInfo, String> {
-        let clean_url = Self::clean_target_url(url);
+        let clean_url = Self::validate_http_url(url)?;
         let bin = Self::find_ytdlp_binary().ok_or_else(|| "yt-dlp binary not found on system".to_string())?;
         let rt_arg = Self::js_runtime_arg();
 
         let run_once = |exe: &std::path::Path, js_rt: Option<&str>| -> Result<std::process::Output, String> {
             let mut cmd = Command::new(exe);
-            cmd.arg("-J")
+            cmd.arg("--ignore-config")
+                .arg("-J")
                 .arg("--no-playlist")
                 .arg("--no-warnings")
                 .arg("--socket-timeout")
@@ -2272,7 +2475,7 @@ impl MediaExtractor {
             if let Some(rt) = js_rt {
                 cmd.arg("--js-runtimes").arg(rt);
             }
-            cmd.arg(&clean_url);
+            cmd.arg("--").arg(&clean_url);
 
             #[cfg(target_os = "windows")]
             {
@@ -2377,13 +2580,17 @@ impl MediaExtractor {
 
     /// Native sniffer for direct media, HTML5 video tags, player iframes, and m3u8/mp4 stream manifests.
     async fn extract_with_native_sniffer(client: &Client, url: &str) -> Result<MediaExtractionInfo, String> {
-        let resp = client
-            .get(url)
-            .header("User-Agent", DEFAULT_USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .send()
-            .await
-            .map_err(|e| format!("Failed to fetch URL: {}", e))?;
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            client
+                .get(url)
+                .header("User-Agent", DEFAULT_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .send(),
+        )
+        .await
+        .map_err(|_| "Request timed out while sniffing media".to_string())?
+        .map_err(|e| format!("Failed to fetch URL: {}", e))?;
 
         let final_url = resp.url().to_string();
         let content_type = resp
@@ -2441,8 +2648,8 @@ impl MediaExtractor {
             });
         }
 
-        // 3. Deep HTML & Embedded Player Parsing
-        let body = resp.text().await.map_err(|e| format!("Failed to read HTML body: {}", e))?;
+        // 3. Deep HTML & Embedded Player Parsing (capped at 2 MB so binary/large responses never OOM)
+        let body = Self::read_capped_text(resp, 2 * 1024 * 1024).await?;
         let title = Self::extract_meta_or_title(&body).unwrap_or_else(|| "Media Stream".to_string());
         let thumbnail = Self::extract_meta_property(&body, "og:image");
 
@@ -2495,8 +2702,11 @@ impl MediaExtractor {
         // Check Player Iframes (e.g. streaming site embeds)
         if formats.is_empty() {
             if let Some(iframe_src) = Self::find_player_iframe(&body, &final_url) {
-                if let Ok(iframe_resp) = client.get(&iframe_src).header("User-Agent", DEFAULT_USER_AGENT).header("Referer", &final_url).send().await {
-                    if let Ok(iframe_body) = iframe_resp.text().await {
+                if let Ok(Ok(iframe_resp)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(12),
+                    client.get(&iframe_src).header("User-Agent", DEFAULT_USER_AGENT).header("Referer", &final_url).send(),
+                ).await {
+                    if let Ok(iframe_body) = Self::read_capped_text(iframe_resp, 2 * 1024 * 1024).await {
                         if let Some(m3u8_url) = Self::find_stream_url_in_html(&iframe_body, ".m3u8", &iframe_src) {
                             formats.push(MediaFormat {
                                 format_id: "iframe_hls".into(),
@@ -2828,5 +3038,44 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), b"new-binary-v2");
         assert!(!tmp.exists());
         assert!(!stale.exists(), "stale .old.*.exe should be swept");
+    }
+
+    #[test]
+    fn test_url_validation_domain_boundaries_and_universal_file_types() {
+        // Argument injection & unsafe schemes must be rejected
+        assert!(MediaExtractor::validate_http_url("--config-locations=evil.conf").is_err());
+        assert!(MediaExtractor::validate_http_url("--exec=calc.exe").is_err());
+        assert!(MediaExtractor::validate_http_url("file:///C:/Windows/win.ini").is_err());
+        assert!(MediaExtractor::validate_http_url("javascript:alert(1)").is_err());
+
+        // Balanced parentheses & Wayback Machine URLs preserved
+        assert_eq!(
+            MediaExtractor::clean_target_url("https://example.com/setup_(x64).exe"),
+            "https://example.com/setup_(x64).exe"
+        );
+        assert_eq!(
+            MediaExtractor::clean_target_url("https://web.archive.org/web/20260101/https://example.com/file.zip"),
+            "https://web.archive.org/web/20260101/https://example.com/file.zip"
+        );
+
+        // Domain boundary matching: file hosts NEVER misclassified as x.com or ok.ru
+        assert!(!MediaExtractor::is_platform_url("https://www.dropbox.com/s/abc/video.mp4"));
+        assert!(!MediaExtractor::is_platform_url("https://linux.com/download/distro.iso"));
+        assert!(!MediaExtractor::is_platform_url("https://firefox.com/installer.exe"));
+        assert!(!MediaExtractor::is_platform_url("https://book.ru/guide.pdf"));
+        assert!(MediaExtractor::is_platform_url("https://x.com/user/status/123456"));
+        assert!(MediaExtractor::is_platform_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+
+        // Universal direct file types (programs, archives, images, documents)
+        for sample in [
+            "https://i.imgur.com/photo.jpg",
+            "https://cdn.example.com/banner.webp",
+            "https://site.org/report.pdf",
+            "https://site.org/specs.docx",
+            "https://github.com/org/app/releases/download/v1/AppSetup.exe",
+            "https://site.org/archive.tar.gz",
+        ] {
+            assert!(MediaExtractor::is_likely_direct_file(sample), "Expected direct file: {}", sample);
+        }
     }
 }

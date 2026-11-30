@@ -82,7 +82,7 @@ const JS_BUILTINS = new Set([
 ]);
 
 const missingHandlers = new Set();
-const handlerRe = /\bon(?:click|change|input|dblclick|contextmenu|submit)\s*=\s*"([^"]+)"/gi;
+const handlerRe = /\bon(?:click|change|input|dblclick|contextmenu|submit|keydown)\s*=\s*"([^"]+)"/gi;
 for (const m of html.matchAll(handlerRe)) {
   const expr = m[1];
   // Remove quoted string literals so words inside strings aren't mistaken for calls

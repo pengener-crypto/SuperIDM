@@ -211,7 +211,9 @@
       <ul>
         <li><strong>Network Socket Access (Desktop Client):</strong> Required to initiate HTTP/HTTPS requests to download files and media chunks explicitly requested by the user.</li>
         <li><strong>File System Writing (Desktop Client):</strong> Required to assemble downloaded file segments and write the finalized file into the folder selected by the user.</li>
-        <li><strong>Web Request Detection (Browser Extension):</strong> Used in memory to sniff direct media stream links (such as MP4 or M3U8 URLs) on pages visited by the user to present a 1-click download button. No URL lists or request payloads are ever transmitted outside your browser.</li>
+        <li><strong>Web Request &amp; Media Detection (Browser Extension):</strong> Used in memory to identify media stream URLs (such as MP4, M3U8, or MPD) on visited pages and present a 1-click download button.</li>
+        <li><strong>Downloads, Context Menus, Tabs, Scripting &amp; Notifications (Browser Extension):</strong> Used strictly to intercept user-initiated downloads, read the active video page title for file naming, support right-click "Download with SuperIDM", and display local status notifications.</li>
+        <li><strong>Session Cookies (Browser Extension):</strong> Read on demand solely for the specific URL the user chooses to download and forwarded exclusively over local loopback (<code>127.0.0.1</code>) to your own SuperIDM desktop engine so authenticated/login-protected files and videos can be downloaded. Cookies are never sent to Kutha SoftWorks or any third party and are never written to disk history.</li>
       </ul>
     </section>
 
@@ -249,7 +251,7 @@
       <p>For inquiries, open-source compliance questions, or technical verification:</p>
       <ul>
         <li><strong>Developer:</strong> Kutha SoftWorks</li>
-        <li><strong>Project Repository:</strong> <a href="https://github.com/kutha-softworks/SuperIDM" target="_blank" rel="noopener">https://github.com/kutha-softworks/SuperIDM</a></li>
+        <li><strong>Project Repository:</strong> <a href="https://github.com/pengener-crypto/SuperIDM" target="_blank" rel="noopener">https://github.com/pengener-crypto/SuperIDM</a></li>
         <li><strong>Contact Email:</strong> <a href="mailto:support@kuthasoftworks.com">support@kuthasoftworks.com</a></li>
       </ul>
     </section>

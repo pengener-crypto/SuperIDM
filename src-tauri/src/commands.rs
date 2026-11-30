@@ -190,6 +190,7 @@ pub async fn start_download(
     let trimmed_dest = destination.trim();
     let dest_dir = if trimmed_dest.is_empty()
         || trimmed_dest.eq_ignore_ascii_case(r"C:\Users\User\Downloads")
+        || crate::engine::is_unc_path(std::path::Path::new(trimmed_dest))
     {
         default_dir
     } else {
@@ -204,7 +205,11 @@ pub async fn start_download(
         let (prog_tx, mut prog_rx) = mpsc::channel::<(f64, f64, u64, u64, f64, bool, Option<String>)>(128);
 
         let requested_filename = filename.clone();
-        let initial_name = filename.unwrap_or_else(|| "Video_Stream.mp4".to_string());
+        let initial_name = filename
+            .as_deref()
+            .map(|f| downloader::clean_filename(f))
+            .filter(|f| !f.is_empty())
+            .unwrap_or_else(|| "Video_Stream.mp4".to_string());
         let file_path = dest_dir.join(&initial_name);
         let now = chrono::Utc::now().timestamp_millis();
 
@@ -374,6 +379,14 @@ pub async fn start_download(
                     }
                 }
 
+                let (ev_fname, ev_dest) = {
+                    let mgr = mgr_arc.read();
+                    mgr.tasks
+                        .get(&task_id_c)
+                        .map(|h| (Some(h.metadata.filename.clone()), Some(h.metadata.destination.clone())))
+                        .unwrap_or((None, None))
+                };
+
                 let payload = ProgressPayload {
                     id: task_id_c.clone(),
                     status: if is_comp { TaskStatus::Completed } else { TaskStatus::Downloading },
@@ -383,6 +396,8 @@ pub async fn start_download(
                     speed: if is_comp { 0.0 } else { speed },
                     chunks: vec![],
                     eta_secs: if is_comp { 0.0 } else { eta_secs },
+                    filename: ev_fname,
+                    destination: ev_dest,
                 };
 
                 let _ = app_handle.emit("download_progress", &payload);
@@ -410,6 +425,8 @@ pub async fn start_download(
                                 speed: 0.0,
                                 chunks: vec![],
                                 eta_secs: 0.0,
+                                filename: Some(h.metadata.filename.clone()),
+                                destination: Some(h.metadata.destination.clone()),
                             };
                             Some(payload)
                         } else {
@@ -430,13 +447,20 @@ pub async fn start_download(
         return Ok(task_id);
     }
 
-    // Direct HTTP/HTTPS/FTP Probe & multi-chunk download
+    // Direct HTTP/HTTPS Probe & multi-chunk download
     let client = {
         let mgr = state.manager.read();
         mgr.http_client.clone()
     };
 
     let probe = downloader::probe_url_with_headers(&client, &url, headers.as_deref()).await?;
+    let effective_url = if !url.to_ascii_lowercase().starts_with("http://")
+        && !url.to_ascii_lowercase().starts_with("https://")
+    {
+        probe.final_url.clone().unwrap_or_else(|| format!("https://{}", url.trim()))
+    } else {
+        url.clone()
+    };
 
     // Determine filename:
     // 1. If caller provided an explicit descriptive filename (e.g. from browser extension or user), prioritize it!
@@ -457,35 +481,59 @@ pub async fn start_download(
             && !f_lower.starts_with("instagram_video_")
     });
 
-    let raw_filename = if let Some(exp) = explicit_name {
+    let candidate_raw = if let Some(exp) = explicit_name {
         let safe_name = crate::engine::downloader::clean_filename(exp);
         if !safe_name.contains('.') {
             if let Some(ref ct) = probe.content_type {
-                let ext = if ct.contains("video") || ct.contains("mp4") { "mp4" }
-                    else if ct.contains("audio") || ct.contains("mpeg") { "mp3" }
-                    else if ct.contains("zip") { "zip" }
-                    else if ct.contains("pdf") { "pdf" }
+                let ct_l = ct.to_ascii_lowercase();
+                let ext = if ct_l.contains("video") || ct_l.contains("mp4") { "mp4" }
+                    else if ct_l.contains("audio") || ct_l.contains("mpeg") { "mp3" }
+                    else if ct_l.contains("png") { "png" }
+                    else if ct_l.contains("jpeg") || ct_l.contains("jpg") { "jpg" }
+                    else if ct_l.contains("webp") { "webp" }
+                    else if ct_l.contains("gif") { "gif" }
+                    else if ct_l.contains("svg") { "svg" }
+                    else if ct_l.contains("zip") { "zip" }
+                    else if ct_l.contains("pdf") { "pdf" }
                     else { "dat" };
                 format!("{}.{}", safe_name, ext)
             } else {
-                format!("{}.mp4", safe_name)
+                format!("{}.dat", safe_name)
             }
         } else {
             safe_name
         }
     } else if let Some(suggested) = probe.suggested_filename {
-        if !suggested.is_empty() && suggested != "download" && !suggested.starts_with("download_") {
-            suggested
+        let s_clean = crate::engine::downloader::clean_filename(&suggested);
+        if !s_clean.is_empty() && s_clean != "download" && !s_clean.starts_with("download_") {
+            s_clean
         } else {
-            filename.unwrap_or_else(|| format!("download_{}.dat", &task_id[..8]))
+            filename
+                .as_deref()
+                .map(|f| crate::engine::downloader::clean_filename(f))
+                .filter(|f| !f.is_empty())
+                .unwrap_or_else(|| format!("download_{}.dat", &task_id[..8]))
         }
     } else {
-        filename.unwrap_or_else(|| format!("download_{}.dat", &task_id[..8]))
+        filename
+            .as_deref()
+            .map(|f| crate::engine::downloader::clean_filename(f))
+            .filter(|f| !f.is_empty())
+            .unwrap_or_else(|| format!("download_{}.dat", &task_id[..8]))
     };
+
+    // Path Traversal Defense: ALWAYS sanitize final leaf filename regardless of branch taken
+    let raw_filename = std::path::Path::new(&crate::engine::downloader::clean_filename(&candidate_raw))
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.replace("..", "_"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("download_{}.dat", &task_id[..8]));
 
     // Auto-resolve duplicate filenames (e.g. video (1).mp4) to prevent data overwrite
     let filename = storage::resolve_unique_filename(&dest_dir, &raw_filename);
     let file_path = dest_dir.join(&filename);
+    let url = effective_url;
 
     let total_bytes = probe.content_length;
 
@@ -585,7 +633,14 @@ pub async fn start_download(
         (mgr.throttler.clone(), mgr.max_retries)
     };
     let (event_tx, event_rx) = mpsc::channel::<WorkerEvent>(4096);
-    let chunk_limits: downloader::ChunkLimitMap = Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new()));
+    // Pre-populate atomic limits for ALL chunks before spawning workers so fast work-stealing can never miss a donor
+    let chunk_limits: downloader::ChunkLimitMap = {
+        let mut map = std::collections::HashMap::with_capacity(chunks.len());
+        for c in &chunks {
+            map.insert(c.index, Arc::new(std::sync::atomic::AtomicU64::new(c.end_byte)));
+        }
+        Arc::new(parking_lot::RwLock::new(map))
+    };
 
     for chunk in &chunks {
         if chunk.completed {
@@ -668,6 +723,8 @@ pub async fn start_download(
             })
             .collect(),
         eta_secs: 0.0,
+        filename: Some(filename.clone()),
+        destination: Some(file_path.to_string_lossy().to_string()),
     };
 
     let _ = app.emit("download_progress", &payload);
@@ -713,12 +770,18 @@ async fn run_coordinator(
     let mut buffered_offsets: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
     let mut buffered_bytes: u64 = 0;
 
+    let mut last_chunk_error: Option<String> = None;
+
     while let Some(event) = event_rx.recv().await {
         let is_chunk_terminal = matches!(event, WorkerEvent::ChunkDone { .. } | WorkerEvent::ChunkError { .. });
 
         if let WorkerEvent::Progress { chunk_index, bytes_written, new_offset } = &event {
             buffered_offsets.insert(*chunk_index, *new_offset);
             buffered_bytes += bytes_written;
+        } else if let WorkerEvent::ChunkError { error, will_retry, .. } = &event {
+            if !will_retry || last_chunk_error.is_none() {
+                last_chunk_error = Some(error.clone());
+            }
         }
 
         // Throttle write-lock acquisition to once every 100ms, or immediately on chunk terminal events
@@ -853,6 +916,8 @@ async fn run_coordinator(
                         })
                         .collect(),
                     eta_secs: eta,
+                    filename: Some(handle.metadata.filename.clone()),
+                    destination: Some(handle.metadata.destination.clone()),
                 };
 
                 let checkpoint = if !is_comp && last_part_save.elapsed() >= Duration::from_secs(3) {
@@ -950,44 +1015,67 @@ async fn run_coordinator(
         }
     }
 
-    // If the coordinator loop exits without is_completed (e.g. workers exhausted retries, server 403, or connection drop):
-    let failure_payload = {
+    // Flush any remaining buffered chunk offsets (e.g. final bytes written right as Pause fired)
+    let (failure_payload, paused_meta_to_save) = {
         let mut mgr = manager.write();
         if let Some(handle) = mgr.tasks.get_mut(&task_id) {
-            if handle.metadata.status == TaskStatus::Downloading {
+            for (idx, offset) in buffered_offsets {
+                if idx < handle.metadata.chunks.len() {
+                    handle.metadata.chunks[idx].current_byte = offset;
+                }
+            }
+            if handle.metadata.status == TaskStatus::Paused {
+                (None, Some(handle.metadata.clone()))
+            } else if handle.metadata.status == TaskStatus::Downloading {
                 handle.metadata.status = TaskStatus::Failed;
                 handle.speed_meter = SpeedMeter::new();
-                Some(ProgressPayload {
-                    id: task_id.clone(),
-                    status: TaskStatus::Failed,
-                    downloaded_bytes: handle.metadata.downloaded_bytes(),
-                    total_bytes: handle.metadata.total_bytes,
-                    progress: handle.metadata.progress(),
-                    speed: 0.0,
-                    chunks: handle
-                        .metadata
-                        .chunks
-                        .iter()
-                        .map(|c| ChunkProgressSnapshot {
-                            index: c.index,
-                            downloaded: c.downloaded(),
-                            total: c.total_size(),
-                            speed: 0.0,
-                            completed: c.completed,
-                        })
-                        .collect(),
-                    eta_secs: 0.0,
-                })
+                (
+                    Some(ProgressPayload {
+                        id: task_id.clone(),
+                        status: TaskStatus::Failed,
+                        downloaded_bytes: handle.metadata.downloaded_bytes(),
+                        total_bytes: handle.metadata.total_bytes,
+                        progress: handle.metadata.progress(),
+                        speed: 0.0,
+                        chunks: handle
+                            .metadata
+                            .chunks
+                            .iter()
+                            .map(|c| ChunkProgressSnapshot {
+                                index: c.index,
+                                downloaded: c.downloaded(),
+                                total: c.total_size(),
+                                speed: 0.0,
+                                completed: c.completed,
+                            })
+                            .collect(),
+                        eta_secs: 0.0,
+                        filename: Some(handle.metadata.filename.clone()),
+                        destination: Some(handle.metadata.destination.clone()),
+                    }),
+                    None,
+                )
             } else {
-                None
+                (None, None)
             }
         } else {
-            None
+            (None, None)
         }
     };
 
+    if let Some(paused_meta) = paused_meta_to_save {
+        let _ = storage::save_part_json_atomic(&file_path, &paused_meta).await;
+        let all_tasks: Vec<_> = manager.read().tasks.values().map(|h| h.metadata.clone()).collect();
+        let _ = storage::save_tasks_db(&all_tasks).await;
+    }
+
     if let Some(pl) = failure_payload {
         let _ = app.emit("download_progress", &pl);
+        let err_msg = last_chunk_error.unwrap_or_else(|| "Download failed after retries".to_string());
+        let _ = app.emit(
+            "download_error",
+            serde_json::json!({ "id": task_id, "error": err_msg }),
+        );
         let all_tasks: Vec<_> = manager.read().tasks.values().map(|h| h.metadata.clone()).collect();
         let _ = storage::save_tasks_db(&all_tasks).await;
     }
@@ -1027,6 +1115,8 @@ pub async fn pause_download(
                     completed: c.completed,
                 }).collect(),
                 eta_secs: 0.0,
+                filename: Some(handle.metadata.filename.clone()),
+                destination: Some(handle.metadata.destination.clone()),
             };
             (Some(file_path), Some(meta), Some(pl))
         } else {
@@ -1191,6 +1281,14 @@ pub async fn resume_download(
                     }
                 }
 
+                let (ev_fname, ev_dest) = {
+                    let mgr = mgr_arc.read();
+                    mgr.tasks
+                        .get(&task_id_c)
+                        .map(|h| (Some(h.metadata.filename.clone()), Some(h.metadata.destination.clone())))
+                        .unwrap_or((None, None))
+                };
+
                 let payload = ProgressPayload {
                     id: task_id_c.clone(),
                     status: if is_comp { TaskStatus::Completed } else { TaskStatus::Downloading },
@@ -1200,6 +1298,8 @@ pub async fn resume_download(
                     speed: if is_comp { 0.0 } else { speed },
                     chunks: vec![],
                     eta_secs: if is_comp { 0.0 } else { eta_secs },
+                    filename: ev_fname,
+                    destination: ev_dest,
                 };
 
                 let _ = app_handle.emit("download_progress", &payload);
@@ -1227,6 +1327,8 @@ pub async fn resume_download(
                                 speed: 0.0,
                                 chunks: vec![],
                                 eta_secs: 0.0,
+                                filename: Some(h.metadata.filename.clone()),
+                                destination: Some(h.metadata.destination.clone()),
                             })
                         } else {
                             None
@@ -1275,12 +1377,19 @@ pub async fn resume_download(
         }
     }
 
-    // 2. If partial file was deleted from disk, reset chunks so we don't leave zero-filled holes
+    // 2. If partial file was deleted from disk, reset chunks AND persist reset back to manager
+    //    (otherwise run_coordinator sees stale completed=true chunks and declares premature completion!)
     if !file_path.exists() {
         for c in &mut resume_meta.chunks {
             c.current_byte = c.start_byte;
             c.completed = false;
             c.retry_count = 0;
+        }
+        {
+            let mut mgr = state.manager.write();
+            if let Some(handle) = mgr.tasks.get_mut(&id) {
+                handle.metadata.chunks = resume_meta.chunks.clone();
+            }
         }
         if let Some(parent) = file_path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
@@ -1330,8 +1439,53 @@ pub async fn resume_download(
         }
     }
 
+    // Handle case where all chunks were already completed before pause/restart
+    if !resume_meta.chunks.is_empty() && resume_meta.chunks.iter().all(|c| c.completed) && file_path.is_file() {
+        let completed_pl = {
+            let mut mgr = state.manager.write();
+            if let Some(handle) = mgr.tasks.get_mut(&id) {
+                handle.metadata.status = TaskStatus::Completed;
+                handle.metadata.updated_at = chrono::Utc::now().timestamp_millis();
+                Some(ProgressPayload {
+                    id: id.clone(),
+                    status: TaskStatus::Completed,
+                    downloaded_bytes: handle.metadata.total_bytes,
+                    total_bytes: handle.metadata.total_bytes,
+                    progress: 1.0,
+                    speed: 0.0,
+                    chunks: handle.metadata.chunks.iter().map(|c| ChunkProgressSnapshot {
+                        index: c.index,
+                        downloaded: c.downloaded(),
+                        total: c.total_size(),
+                        speed: 0.0,
+                        completed: true,
+                    }).collect(),
+                    eta_secs: 0.0,
+                    filename: Some(handle.metadata.filename.clone()),
+                    destination: Some(handle.metadata.destination.clone()),
+                })
+            } else {
+                None
+            }
+        };
+        let _ = storage::delete_part_json(&file_path).await;
+        if let Some(pl) = completed_pl {
+            let _ = app.emit("download_progress", &pl);
+        }
+        let all_tasks: Vec<_> = state.manager.read().tasks.values().map(|h| h.metadata.clone()).collect();
+        let _ = storage::save_tasks_db(&all_tasks).await;
+        return Ok(());
+    }
+
     let (event_tx, event_rx) = mpsc::channel::<WorkerEvent>(4096);
-    let chunk_limits: downloader::ChunkLimitMap = Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new()));
+    // Pre-populate atomic limits for ALL chunks before spawning workers so fast work-stealing can never miss a donor
+    let chunk_limits: downloader::ChunkLimitMap = {
+        let mut map = std::collections::HashMap::with_capacity(resume_meta.chunks.len());
+        for c in &resume_meta.chunks {
+            map.insert(c.index, Arc::new(std::sync::atomic::AtomicU64::new(c.end_byte)));
+        }
+        Arc::new(parking_lot::RwLock::new(map))
+    };
 
     let max_retries = state.manager.read().max_retries;
     let resume_headers = resume_meta.custom_headers.clone();
@@ -1574,6 +1728,75 @@ pub async fn cleanup_task_files(
     deleted
 }
 
+/// Verify that a local file path is non-UNC and belongs to either a tracked task or a download directory.
+fn is_path_within_allowed_roots(path: &std::path::Path, allowed_roots: &[PathBuf]) -> bool {
+    if crate::engine::is_unc_path(path) {
+        return false;
+    }
+    let canon_target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    allowed_roots.iter().any(|root| {
+        if crate::engine::is_unc_path(root) {
+            return false;
+        }
+        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        canon_target == canon_root || canon_target.starts_with(&canon_root)
+    })
+}
+
+/// Collect safe roots: default download dir + parent directories of tracked tasks.
+fn collect_allowed_download_roots(mgr: &downloader::DownloadManager) -> Vec<PathBuf> {
+    let mut roots = vec![mgr.default_download_dir.clone()];
+    for h in mgr.tasks.values() {
+        let dp = PathBuf::from(&h.metadata.destination);
+        if let Some(parent) = dp.parent() {
+            if parent.is_dir() && !crate::engine::is_unc_path(parent) && !roots.iter().any(|r| r == parent) {
+                roots.push(parent.to_path_buf());
+            }
+        }
+    }
+    roots
+}
+
+/// Resolve exact candidate file paths (NO fuzzy deletion matching — prevents accidentally deleting
+/// unrelated files with similar names like `Report-2026.zip` when cancelling `Report_2026.zip`).
+fn resolve_exact_candidate_paths(
+    raw_dest: Option<&str>,
+    raw_filename: Option<&str>,
+    default_dir: &std::path::Path,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let safe_fname = raw_filename
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.contains("..") && !s.contains('/') && !s.contains('\\'));
+    if let Some(d_str) = raw_dest.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let dp = PathBuf::from(d_str);
+        if !crate::engine::is_unc_path(&dp) {
+            if dp.is_dir() {
+                if let Some(fname) = safe_fname {
+                    candidates.push(dp.join(fname));
+                }
+            } else {
+                candidates.push(dp.clone());
+                if let Some(parent) = dp.parent().filter(|p| p.is_dir()) {
+                    if let Some(fname) = safe_fname {
+                        let p_fname = parent.join(fname);
+                        if !candidates.contains(&p_fname) {
+                            candidates.push(p_fname);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(fname) = safe_fname {
+        let in_default = default_dir.join(fname);
+        if !candidates.contains(&in_default) {
+            candidates.push(in_default);
+        }
+    }
+    candidates
+}
+
 /// Cancel / delete a download task and optionally delete its associated file on disk.
 #[tauri::command]
 pub async fn cancel_download(
@@ -1590,14 +1813,15 @@ pub async fn cancel_download(
     let id = task_id.or(taskId).ok_or_else(|| "Missing task_id".to_string())?;
     let should_delete_file = delete_file.or(deleteFile).unwrap_or(true);
 
-    let (removed_meta, default_dir) = {
+    let (removed_meta, default_dir, allowed_roots) = {
         let mut mgr = state.manager.write();
         let def = mgr.default_download_dir.clone();
+        let roots = collect_allowed_download_roots(&mgr);
         if let Some(handle) = mgr.tasks.remove(&id) {
             let _ = handle.cancel_token.send(true);
-            (Some(handle.metadata), def)
+            (Some(handle.metadata), def, roots)
         } else {
-            (None, def)
+            (None, def, roots)
         }
     };
 
@@ -1610,21 +1834,15 @@ pub async fn cancel_download(
         tokio::time::sleep(Duration::from_millis(180)).await;
     }
 
-    let meta_dest = removed_meta.as_ref().map(|m| m.destination.as_str());
-    let meta_fname = removed_meta.as_ref().map(|m| m.filename.as_str());
-
-    let mut candidates = resolve_candidate_file_paths(
-        meta_dest.or(destination.as_deref()),
-        meta_fname.or(filename.as_deref()),
-        &default_dir,
-    );
-    if destination.is_some() || filename.is_some() {
-        for c in resolve_candidate_file_paths(destination.as_deref(), filename.as_deref(), &default_dir) {
-            if !candidates.contains(&c) {
-                candidates.push(c);
-            }
-        }
+    // Use exact paths only (never fuzzy-stem matching for physical deletion!) and scope to allowed download dirs
+    let candidates: Vec<PathBuf> = if let Some(ref meta) = removed_meta {
+        resolve_exact_candidate_paths(Some(meta.destination.as_str()), Some(meta.filename.as_str()), &default_dir)
+    } else {
+        resolve_exact_candidate_paths(destination.as_deref(), filename.as_deref(), &default_dir)
     }
+    .into_iter()
+    .filter(|p| is_path_within_allowed_roots(p, &allowed_roots))
+    .collect();
 
     let deleted_paths = cleanup_task_files(&candidates, should_delete_file).await;
 
@@ -1705,34 +1923,46 @@ pub async fn open_download_folder(
     folderPath: Option<String>,
     filename: Option<String>,
 ) -> Result<(), String> {
-    let default_downloads = state.manager.read().default_download_dir.clone();
+    let (default_downloads, allowed_roots) = {
+        let mgr = state.manager.read();
+        (mgr.default_download_dir.clone(), collect_allowed_download_roots(&mgr))
+    };
     let raw_target = path.or(folderPath).unwrap_or_default().trim().to_string();
+    if !raw_target.is_empty() && crate::engine::is_unc_path(std::path::Path::new(&raw_target)) {
+        return Err("Network UNC paths are not permitted".to_string());
+    }
 
     let candidates = resolve_candidate_file_paths(
         if raw_target.is_empty() { None } else { Some(raw_target.as_str()) },
         filename.as_deref(),
         &default_downloads,
     );
-    let existing_file = candidates.into_iter().find(|c| c.is_file());
+    let existing_file = candidates
+        .into_iter()
+        .find(|c| c.is_file() && is_path_within_allowed_roots(c, &allowed_roots));
 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        let explorer_bin = crate::engine::system_binary_path("explorer.exe");
         if let Some(file_pb) = existing_file {
             let arg = format!("/select,\"{}\"", file_pb.to_string_lossy());
-            let mut cmd = std::process::Command::new("explorer.exe");
+            let mut cmd = std::process::Command::new(&explorer_bin);
             cmd.raw_arg(arg);
             let _ = cmd.spawn();
         } else {
             let raw_pb = PathBuf::from(&raw_target);
-            let dir_to_open = if raw_pb.is_dir() {
+            let dir_to_open = if raw_pb.is_dir() && is_path_within_allowed_roots(&raw_pb, &allowed_roots) {
                 raw_pb
-            } else if let Some(parent) = raw_pb.parent().filter(|p| p.is_dir() && p.parent().is_some() && raw_pb.is_absolute()) {
+            } else if let Some(parent) = raw_pb
+                .parent()
+                .filter(|p| p.is_dir() && p.parent().is_some() && raw_pb.is_absolute() && is_path_within_allowed_roots(p, &allowed_roots))
+            {
                 parent.to_path_buf()
             } else {
                 default_downloads
             };
-            let _ = std::process::Command::new("explorer.exe")
+            let _ = std::process::Command::new(&explorer_bin)
                 .arg(&dir_to_open)
                 .spawn();
         }
@@ -1741,7 +1971,8 @@ pub async fn open_download_folder(
     Ok(())
 }
 
-/// Open a downloaded file with its default associated Windows application.
+/// Open a downloaded file with its default associated Windows application (videos, programs, images, documents).
+/// Scoped to tracked tasks and configured download directories (blocks UNC/SMB paths and arbitrary OS paths).
 #[tauri::command]
 pub async fn open_file(
     state: State<'_, AppState>,
@@ -1750,8 +1981,14 @@ pub async fn open_file(
     filePath: Option<String>,
     filename: Option<String>,
 ) -> Result<(), String> {
-    let default_downloads = state.manager.read().default_download_dir.clone();
+    let (default_downloads, allowed_roots) = {
+        let mgr = state.manager.read();
+        (mgr.default_download_dir.clone(), collect_allowed_download_roots(&mgr))
+    };
     let raw_target = path.or(filePath).unwrap_or_default().trim().to_string();
+    if !raw_target.is_empty() && crate::engine::is_unc_path(std::path::Path::new(&raw_target)) {
+        return Err("Refused to open remote network UNC path".to_string());
+    }
 
     let candidates = resolve_candidate_file_paths(
         if raw_target.is_empty() { None } else { Some(raw_target.as_str()) },
@@ -1760,16 +1997,16 @@ pub async fn open_file(
     );
     let target_file = candidates
         .into_iter()
-        .find(|c| c.is_file())
+        .find(|c| c.is_file() && is_path_within_allowed_roots(c, &allowed_roots))
         .ok_or_else(|| {
             let display = filename.unwrap_or(raw_target);
-            format!("File not found on disk: {}", display)
+            format!("File not found in download directory: {}", display)
         })?;
 
     #[cfg(target_os = "windows")]
     {
-        // explorer.exe delegates safely via ShellExecute without cmd.exe `&`/`%` interpretation or console flash
-        std::process::Command::new("explorer.exe")
+        // SystemRoot explorer.exe delegates safely via ShellExecute without cmd.exe parsing or CWD binary planting
+        std::process::Command::new(crate::engine::system_binary_path("explorer.exe"))
             .arg(&target_file)
             .spawn()
             .map_err(|e| format!("Failed to open file: {}", e))?;
@@ -1837,7 +2074,7 @@ pub async fn refresh_task_link(
     };
 
     let fresh_url = if let Some(trimmed) = provided_new.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        crate::engine::extractor::MediaExtractor::clean_target_url(trimmed)
+        crate::engine::extractor::MediaExtractor::validate_http_url(trimmed)?
     } else {
         let (source_url, mut placeholder) = {
             let mgr = state.manager.read();
@@ -1894,7 +2131,7 @@ pub async fn refresh_task_link(
     };
 
     if let Some((dest_path, meta_clone, all_tasks)) = updated_in_mgr {
-        if !meta_clone.chunks.is_empty() && !crate::engine::extractor::MediaExtractor::is_media_url(&meta_clone.url) {
+        if !meta_clone.chunks.is_empty() && !should_use_media_engine(&meta_clone.url, Some(&meta_clone.filename), meta_clone.format_id.as_deref()) {
             let _ = storage::save_part_json_atomic(&dest_path, &meta_clone).await;
         }
         let _ = storage::save_tasks_db(&all_tasks).await;
@@ -1930,7 +2167,7 @@ pub async fn open_extension_folder() -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer.exe")
+        std::process::Command::new(crate::engine::system_binary_path("explorer.exe"))
             .arg(&target_dir)
             .spawn()
             .map_err(|e| format!("Failed to open extension folder: {}", e))?;
@@ -1982,12 +2219,6 @@ pub fn focus_window(app: AppHandle) -> Result<(), String> {
         let _ = window.set_always_on_top(false);
     }
     Ok(())
-}
-
-/// Get the active RPC security token for browser extension authentication.
-#[tauri::command]
-pub fn get_rpc_token() -> String {
-    crate::engine::rpc::get_or_create_rpc_token()
 }
 
 /// Automatically install and register the SuperIDM extension into Chrome/Edge/Brave.
@@ -2117,8 +2348,8 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        // explorer.exe opens URLs via ShellExecute safely (handles `&` query params without cmd.exe injection!)
-        std::process::Command::new("explorer.exe")
+        // SystemRoot explorer.exe opens URLs via ShellExecute safely (handles `&` query params without cmd.exe injection!)
+        std::process::Command::new(crate::engine::system_binary_path("explorer.exe"))
             .arg(trimmed)
             .spawn()
             .map_err(|e| format!("Failed to open URL: {}", e))?;
@@ -2154,12 +2385,35 @@ fn detect_install_channel_from_path(exe_path: &std::path::Path) -> &'static str 
     }
 }
 
-/// Verify that an update download URL strictly points to the official SuperIDM GitHub Releases host.
+/// Verify that an update download URL strictly points to the official SuperIDM GitHub Releases path.
+/// Never accepts arbitrary `objects.githubusercontent.com` / `release-assets.githubusercontent.com` URLs
+/// as caller input because those CDN hosts serve assets for ALL public GitHub repositories.
 fn is_trusted_update_url(url: &str) -> bool {
     let trimmed = url.trim();
-    trimmed.starts_with("https://github.com/pengener-crypto/SuperIDM/releases/download/")
-        || trimmed.starts_with("https://objects.githubusercontent.com/")
-        || trimmed.starts_with("https://release-assets.githubusercontent.com/")
+    if trimmed.contains("..") || trimmed.contains('\\') || trimmed.to_ascii_lowercase().contains("%2e") {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.host_str().map(|h| h.eq_ignore_ascii_case("github.com")).unwrap_or(false)
+        && parsed.path().starts_with("/pengener-crypto/SuperIDM/releases/download/")
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
+/// Redirect host allowlist used ONLY after starting from a verified `is_trusted_update_url`.
+fn is_trusted_update_redirect_host(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    match url.host_str().map(|h| h.to_ascii_lowercase()).as_deref() {
+        Some("github.com")
+        | Some("objects.githubusercontent.com")
+        | Some("release-assets.githubusercontent.com") => true,
+        _ => false,
+    }
 }
 
 /// Check GitHub Releases for a newer version of SuperIDM desktop app.
@@ -2200,7 +2454,9 @@ pub async fn check_app_update(state: State<'_, AppState>) -> Result<serde_json::
                 release_notes = body.chars().take(1200).collect();
             }
             if let Some(html) = json.get("html_url").and_then(|v| v.as_str()) {
-                release_url = html.to_string();
+                if html.starts_with("https://github.com/pengener-crypto/SuperIDM/") {
+                    release_url = html.to_string();
+                }
             }
             if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
                 for a in assets {
@@ -2298,26 +2554,43 @@ pub async fn check_app_update(state: State<'_, AppState>) -> Result<serde_json::
 }
 
 /// Download the official SuperIDM installer directly from GitHub Releases with real-time progress events,
-/// verify PE header (`MZ`) and minimum size, and launch it safely.
+/// HTTPS-only redirect validation, private user-ACL staging directory, PE header (`MZ`) & size verification.
 #[tauri::command]
 pub async fn download_and_launch_update(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
     url: String,
     version: Option<String>,
 ) -> Result<String, String> {
     use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
 
+    let install_channel = std::env::current_exe()
+        .map(|p| detect_install_channel_from_path(&p))
+        .unwrap_or("portable");
+    if install_channel == "msix" {
+        return Err("Microsoft Store (MSIX) installations update through Microsoft Store".to_string());
+    }
+
     let clean_url = url.trim().to_string();
     if !is_trusted_update_url(&clean_url) {
         return Err("Refused untrusted update download URL".to_string());
     }
 
-    let client = {
-        let mgr = state.manager.read();
-        mgr.http_client.clone()
-    };
+    // Dedicated HTTPS-only client that validates every redirect hop against official GitHub hosts
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 8 {
+                attempt.error("Too many redirects during update download")
+            } else if !is_trusted_update_redirect_host(attempt.url()) {
+                attempt.error("Refused untrusted redirect host during update download")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+        .map_err(|e| format!("Failed initializing secure update client: {}", e))?;
 
     let safe_ver: String = version
         .unwrap_or_else(|| "latest".to_string())
@@ -2325,14 +2598,26 @@ pub async fn download_and_launch_update(
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
         .take(24)
         .collect();
-    let filename = format!(
-        "SuperIDM_Setup_v{}.exe",
-        if safe_ver.is_empty() { "latest" } else { &safe_ver }
-    );
-    let temp_dir = std::env::temp_dir().join("SuperIDM_Updates");
-    let _ = tokio::fs::create_dir_all(&temp_dir).await;
-    let dest_path = temp_dir.join(&filename);
-    let tmp_path = temp_dir.join(format!("{}.{}.tmp", filename, &uuid::Uuid::new_v4().to_string()[..8]));
+    let is_portable_exe = clean_url.ends_with("/SuperIDM.exe");
+    let filename = if is_portable_exe {
+        format!(
+            "SuperIDM_v{}.exe",
+            if safe_ver.is_empty() { "latest" } else { &safe_ver }
+        )
+    } else {
+        format!(
+            "SuperIDM_Setup_v{}.exe",
+            if safe_ver.is_empty() { "latest" } else { &safe_ver }
+        )
+    };
+    // Stage inside user-private %LOCALAPPDATA%\SuperIDM\updates instead of shared %TEMP% (TOCTOU defense)
+    let update_dir = dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("SuperIDM")
+        .join("updates");
+    let _ = tokio::fs::create_dir_all(&update_dir).await;
+    let dest_path = update_dir.join(&filename);
+    let tmp_path = update_dir.join(format!("{}.{}.tmp", filename, &uuid::Uuid::new_v4().to_string()[..8]));
 
     let resp = tokio::time::timeout(
         std::time::Duration::from_secs(20),
@@ -2430,10 +2715,10 @@ pub async fn download_and_launch_update(
         serde_json::json!({ "downloaded": downloaded, "total": downloaded, "pct": 100u32, "stage": "launching" }),
     );
 
-    // Launch installer cleanly via explorer.exe (handles UAC elevation safely on Windows)
+    // Launch installer cleanly via SystemRoot explorer.exe (handles UAC elevation safely on Windows)
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer.exe")
+        std::process::Command::new(crate::engine::system_binary_path("explorer.exe"))
             .arg(&dest_path)
             .spawn()
             .map_err(|e| format!("Failed launching installer: {}", e))?;
@@ -2468,16 +2753,17 @@ pub async fn export_diagnostic_report(
             .values()
             .map(|h| {
                 let m = &h.metadata;
+                let short_id: String = m.id.chars().take(8).collect();
                 format!(
                     "  - [{}] {:?} | {} | {} / {} ({}) | conns={} | url={}",
-                    &m.id[..m.id.len().min(8)],
+                    short_id,
                     m.status,
                     m.filename,
                     crate::engine::speed::format_bytes(m.downloaded_bytes()),
                     crate::engine::speed::format_bytes(m.total_bytes),
                     h.speed_meter.speed_formatted(),
                     m.num_connections,
-                    m.url
+                    crate::engine::redact_sensitive_url(&m.url)
                 )
             })
             .collect();
@@ -2687,17 +2973,31 @@ pub fn get_browser_rules(state: State<'_, AppState>) -> serde_json::Value {
 }
 
 /// Manually extract a downloaded archive file into a sibling folder.
+/// Scoped to allowed download directories and blocks UNC paths.
 #[tauri::command]
 pub async fn extract_archive(
+    state: State<'_, AppState>,
     path: Option<String>,
     file_path: Option<String>,
     #[allow(non_snake_case)] filePath: Option<String>,
+    filename: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let raw = path
         .or(file_path)
         .or(filePath)
         .ok_or_else(|| "Missing archive path".to_string())?;
-    let p = PathBuf::from(raw);
+    let (default_downloads, allowed_roots) = {
+        let mgr = state.manager.read();
+        (mgr.default_download_dir.clone(), collect_allowed_download_roots(&mgr))
+    };
+    if crate::engine::is_unc_path(std::path::Path::new(&raw)) {
+        return Err("Refused to extract remote UNC path".to_string());
+    }
+    let candidates = resolve_candidate_file_paths(Some(raw.trim()), filename.as_deref(), &default_downloads);
+    let p = candidates
+        .into_iter()
+        .find(|c| c.is_file() && is_path_within_allowed_roots(c, &allowed_roots))
+        .ok_or_else(|| "Archive file not found in download directory".to_string())?;
     let (extracted_dir, files_count) = tokio::task::spawn_blocking(move || storage::extract_archive_to_folder(&p))
         .await
         .map_err(|e| format!("Extraction worker failed: {}", e))??;
@@ -2717,12 +3017,13 @@ pub fn schedule_system_shutdown(
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        let shutdown_bin = crate::engine::system_binary_path("shutdown.exe");
         // Abort any previously queued shutdown before scheduling a fresh countdown.
-        let _ = std::process::Command::new("shutdown")
+        let _ = std::process::Command::new(&shutdown_bin)
             .args(["/a"])
             .creation_flags(0x08000000)
             .output();
-        let output = std::process::Command::new("shutdown")
+        let output = std::process::Command::new(&shutdown_bin)
             .args([
                 "/s",
                 "/t",
@@ -2760,7 +3061,7 @@ pub fn cancel_system_shutdown() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("shutdown")
+        let _ = std::process::Command::new(crate::engine::system_binary_path("shutdown.exe"))
             .args(["/a"])
             .creation_flags(0x08000000)
             .output()
@@ -2851,8 +3152,17 @@ mod tests {
         );
 
         assert!(is_trusted_update_url("https://github.com/pengener-crypto/SuperIDM/releases/download/v2.7.8/SuperIDM_Setup.exe"));
+        assert!(!is_trusted_update_url("https://objects.githubusercontent.com/attacker-repo/evil.exe"));
+        assert!(!is_trusted_update_url("https://release-assets.githubusercontent.com/attacker-repo/evil.exe"));
+        assert!(!is_trusted_update_url("https://github.com/pengener-crypto/SuperIDM/releases/download/../../other/evil.exe"));
         assert!(!is_trusted_update_url("https://evil.example.com/SuperIDM_Setup.exe"));
         assert!(!is_trusted_update_url("http://github.com/pengener-crypto/SuperIDM/releases/download/v2.7.8/SuperIDM_Setup.exe"));
+
+        assert!(crate::engine::is_unc_path(std::path::Path::new(r"\\attacker\share\payload.exe")));
+        assert!(!crate::engine::is_unc_path(std::path::Path::new(r"C:\Users\Test\Downloads\app.exe")));
+        let redacted = crate::engine::redact_sensitive_url("https://alice:secret@cdn.example.com/v.mp4?token=abc123&quality=1080&sig=xyz");
+        assert!(!redacted.contains("secret") && !redacted.contains("abc123") && !redacted.contains("xyz"));
+        assert!(redacted.contains("quality=1080"));
     }
 }
 

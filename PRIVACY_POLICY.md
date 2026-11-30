@@ -26,7 +26,7 @@ Specifically:
 ### 2.2 Local-Only Data Storage
 All data generated during the operation of SuperIDM is stored strictly and exclusively on your local computer (`localhost`):
 * **Configuration & Settings:** Preferences such as theme, default save directory, concurrent connection counts, and speed limits are saved in your local OS application data directory (`%APPDATA%` or the local application folder).
-* **Download History:** Your download list and task progress are stored in a local encrypted/serialized database on your hard drive. This data never leaves your device.
+* **Download History:** Your download list and task progress are stored in a local JSON database on your hard drive (with sensitive `Cookie`/`Authorization` headers automatically stripped before writing to disk). This data never leaves your device.
 
 ### 2.3 Inter-Process Communication (Localhost IPC)
 The SuperIDM browser extension communicates with the desktop application via a secure, local-only HTTP/WebSocket RPC server operating strictly on the loopback address (`127.0.0.1`). 
@@ -41,7 +41,9 @@ For total transparency, here is the exact rationale for permissions utilized by 
 
 * **Local Network Access (Desktop App):** Required solely to download files and media segments from user-specified remote servers, and to host the local loopback RPC server on `127.0.0.1`.
 * **File System Access (Desktop App):** Required strictly to write, assemble, and save downloaded files into the destination directory explicitly chosen or approved by the user.
-* **Web Request / Network Sniffing (Browser Extension):** Utilized exclusively in memory to identify direct media stream URLs (e.g., `.mp4`, `.m3u8`, `.ts`) on the active webpage so the user can easily choose to download them. No network headers or request payloads are logged, saved, or transmitted to any external server.
+* **Web Request / Network Sniffing (Browser Extension):** Utilized exclusively in memory to identify direct media stream URLs (e.g., `.mp4`, `.m3u8`, `.mpd`) on the active webpage so the user can choose to download them. No browsing history or telemetry is ever sent to any external server.
+* **Downloads, Context Menus, Scripting & Notifications (Browser Extension):** Required to intercept user-initiated file downloads, add right-click "Download with SuperIDM" actions, and display local status notifications.
+* **Cookies (Browser Extension):** Read on demand strictly for the specific file or video URL the user chooses to download and sent only over local loopback (`127.0.0.1`) to your own SuperIDM desktop engine to support login-protected downloads (respecting Incognito and Firefox Container isolation).
 * **Tabs & Storage (Browser Extension):** Used to detect video page titles for proper file naming and to save the user's extension preferences locally.
 
 ---
@@ -92,5 +94,5 @@ Kutha SoftWorks reserves the right to update or amend this Privacy Policy and Le
 If you have any questions, compliance inquiries, or concerns regarding this Privacy Policy or SuperIDM, please reach out via our official developer channels:
 
 * **Developer / Publisher:** Kutha SoftWorks
-* **Official Repository & Issue Tracker:** [https://github.com/kutha-softworks/SuperIDM](https://github.com/kutha-softworks/SuperIDM)
+* **Official Repository & Issue Tracker:** [https://github.com/pengener-crypto/SuperIDM](https://github.com/pengener-crypto/SuperIDM)
 * **Direct Legal & Support Inquiries:** support@kuthasoftworks.com *(or via the GitHub Project Discussion/Issue board)*

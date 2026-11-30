@@ -79,6 +79,40 @@ pub async fn write_at_offset(
 /// This is the most critical persistence operation in the engine — it
 /// guarantees that chunk offsets and ETag/Last-Modified data survive
 /// application crashes and power failures.
+/// Validate a task ID loaded from disk (`.part.json` or `tasks_db.json`) so untrusted
+/// files in Downloads can never inject arbitrary characters or XSS payloads into task IDs.
+pub fn sanitize_task_id(raw: &str) -> String {
+    let t = raw.trim();
+    if !t.is_empty()
+        && t.len() <= 64
+        && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        t.to_string()
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    }
+}
+
+/// Strip sensitive authentication headers (`Cookie`, `Authorization`, `Proxy-Authorization`)
+/// before persisting metadata to disk (`tasks_db.json` or `.part.json`), while keeping safe
+/// navigation headers (`Referer`, `Origin`, `User-Agent`) intact.
+pub fn sanitize_metadata_for_disk(metadata: &DownloadMetadata) -> DownloadMetadata {
+    let mut clean = metadata.clone();
+    clean.id = sanitize_task_id(&clean.id);
+    if let Some(ref hdrs) = clean.custom_headers {
+        let safe: Vec<(String, String)> = hdrs
+            .iter()
+            .filter(|(k, _)| {
+                let lk = k.trim().to_ascii_lowercase();
+                lk != "cookie" && lk != "authorization" && lk != "proxy-authorization"
+            })
+            .cloned()
+            .collect();
+        clean.custom_headers = if safe.is_empty() { None } else { Some(safe) };
+    }
+    clean
+}
+
 pub async fn save_part_json_atomic(
     download_path: &Path,
     metadata: &DownloadMetadata,
@@ -90,7 +124,8 @@ pub async fn save_part_json_atomic(
         uuid::Uuid::new_v4().simple()
     ));
 
-    let json = serde_json::to_string_pretty(metadata)
+    let safe_meta = sanitize_metadata_for_disk(metadata);
+    let json = serde_json::to_string_pretty(&safe_meta)
         .map_err(|e| format!("Failed to serialize metadata: {}", e))?;
 
     // Write to a unique temporary file first to avoid concurrent write races
@@ -164,7 +199,10 @@ pub async fn scan_for_part_files(dir: &Path) -> Result<Vec<DownloadMetadata>, St
                     match fs::read_to_string(&path).await {
                         Ok(contents) => {
                             match serde_json::from_str::<DownloadMetadata>(&contents) {
-                                Ok(meta) => results.push(meta),
+                                Ok(mut meta) => {
+                                    meta.id = sanitize_task_id(&meta.id);
+                                    results.push(meta);
+                                }
                                 Err(e) => {
                                     eprintln!("Warning: Corrupt sidecar {}: {}", path.display(), e);
                                 }
@@ -182,45 +220,30 @@ pub async fn scan_for_part_files(dir: &Path) -> Result<Vec<DownloadMetadata>, St
     Ok(results)
 }
 
-static TASKS_DB_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+static TASKS_DB_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 
 /// Save all tasks to the permanent database file (%APPDATA%\SuperIDM\tasks_db.json).
 pub async fn save_tasks_db(tasks: &[DownloadMetadata]) -> Result<(), String> {
-    let _guard = TASKS_DB_LOCK
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await;
-    let config_dir = dirs::config_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("SuperIDM");
-    let _ = fs::create_dir_all(&config_dir).await;
-    let db_path = config_dir.join("tasks_db.json");
-    let tmp_path = config_dir.join(format!("tasks_db.{}.json.tmp", uuid::Uuid::new_v4().simple()));
-
-    let json = serde_json::to_string_pretty(tasks)
-        .map_err(|e| format!("Failed to serialize tasks db: {}", e))?;
-
-    fs::write(&tmp_path, json.as_bytes())
+    let sanitized: Vec<DownloadMetadata> = tasks.iter().map(sanitize_metadata_for_disk).collect();
+    tokio::task::spawn_blocking(move || save_tasks_db_sync(&sanitized))
         .await
-        .map_err(|e| format!("Failed to write tmp tasks db: {}", e))?;
-
-    if let Err(e) = fs::rename(&tmp_path, &db_path).await {
-        let _ = fs::remove_file(&tmp_path).await;
-        return Err(format!("Failed to commit tasks db: {}", e));
-    }
-
-    Ok(())
+        .map_err(|e| format!("Failed to join tasks db writer: {}", e))?
 }
 
-/// Synchronous version of `save_tasks_db` used during clean application exit.
+/// Synchronous version of `save_tasks_db` used during startup/shutdown and by the async wrapper.
 pub fn save_tasks_db_sync(tasks: &[DownloadMetadata]) -> Result<(), String> {
+    let _guard = TASKS_DB_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let config_dir = dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("SuperIDM");
     let _ = std::fs::create_dir_all(&config_dir);
     let db_path = config_dir.join("tasks_db.json");
     let tmp_path = config_dir.join(format!("tasks_db.{}.json.tmp", uuid::Uuid::new_v4().simple()));
-    let json = serde_json::to_string_pretty(tasks)
+    let sanitized: Vec<DownloadMetadata> = tasks.iter().map(sanitize_metadata_for_disk).collect();
+    let json = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| format!("Failed to serialize tasks db: {}", e))?;
     std::fs::write(&tmp_path, json.as_bytes())
         .map_err(|e| format!("Failed to write tmp tasks db: {}", e))?;
@@ -231,8 +254,13 @@ pub fn save_tasks_db_sync(tasks: &[DownloadMetadata]) -> Result<(), String> {
     Ok(())
 }
 
-/// Load all tasks from the permanent database file (%APPDATA%\SuperIDM\tasks_db.json).
-pub async fn load_tasks_db() -> Result<Vec<DownloadMetadata>, String> {
+/// Synchronous load of `%APPDATA%\SuperIDM\tasks_db.json` (used on startup before IPC opens).
+/// Backs up a corrupt file to `tasks_db.corrupt.bak` instead of silently discarding user history.
+pub fn load_tasks_db_sync() -> Result<Vec<DownloadMetadata>, String> {
+    let _guard = TASKS_DB_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let config_dir = dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("SuperIDM");
@@ -242,14 +270,31 @@ pub async fn load_tasks_db() -> Result<Vec<DownloadMetadata>, String> {
         return Ok(Vec::new());
     }
 
-    let contents = fs::read_to_string(&db_path)
-        .await
+    let contents = std::fs::read_to_string(&db_path)
         .map_err(|e| format!("Failed to read tasks db: {}", e))?;
 
-    let tasks: Vec<DownloadMetadata> = serde_json::from_str(&contents)
-        .unwrap_or_default();
+    match serde_json::from_str::<Vec<DownloadMetadata>>(&contents) {
+        Ok(mut tasks) => {
+            for t in &mut tasks {
+                t.id = sanitize_task_id(&t.id);
+            }
+            Ok(tasks)
+        }
+        Err(e) => {
+            let backup_path = config_dir.join("tasks_db.corrupt.bak");
+            let _ = std::fs::copy(&db_path, &backup_path);
+            eprintln!("Warning: Corrupt tasks_db.json backed up to {}: {}", backup_path.display(), e);
+            Ok(Vec::new())
+        }
+    }
+}
 
-    Ok(tasks)
+/// Load all tasks from the permanent database file (%APPDATA%\SuperIDM\tasks_db.json).
+#[allow(dead_code)]
+pub async fn load_tasks_db() -> Result<Vec<DownloadMetadata>, String> {
+    tokio::task::spawn_blocking(load_tasks_db_sync)
+        .await
+        .map_err(|e| format!("Failed to join tasks db loader: {}", e))?
 }
 
 /// Derive the `.part.json` sidecar path from a download file path.
@@ -384,27 +429,61 @@ pub fn extract_archive_to_folder(archive_path: &Path) -> Result<(std::path::Path
         .ok_or_else(|| "Invalid archive filename".to_string())?;
     let lower = fname.to_ascii_lowercase();
 
-    let stem = if lower.ends_with(".tar.gz") {
+    const MAX_ARCHIVE_ENTRIES: usize = 20_000;
+    const MAX_ARCHIVE_TOTAL_BYTES: u64 = 20 * 1024 * 1024 * 1024; // 20 GiB bomb guard
+
+    fn copy_with_budget<R: std::io::Read, W: std::io::Write>(
+        reader: &mut R,
+        writer: &mut W,
+        total_written: &mut u64,
+        max_bytes: u64,
+    ) -> Result<u64, String> {
+        use std::io::Read;
+        let remaining = max_bytes.saturating_sub(*total_written);
+        let mut limited = reader.take(remaining.saturating_add(1));
+        let n = std::io::copy(&mut limited, writer)
+            .map_err(|e| format!("Archive decompression error: {}", e))?;
+        *total_written = total_written.saturating_add(n);
+        if *total_written > max_bytes {
+            return Err("Archive exceeds maximum safe uncompressed size (possible decompression bomb)".to_string());
+        }
+        Ok(n)
+    }
+
+    let raw_stem = if lower.ends_with(".tar.gz") {
         &fname[..fname.len() - 7]
     } else {
         archive_path
             .file_stem()
             .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("extracted")
+            .unwrap_or("")
+    };
+    let stem = if raw_stem.trim().trim_matches('.').is_empty() {
+        "extracted"
+    } else {
+        raw_stem
     };
 
     // Single-file `.gz` (not `.tar.gz`)
     if lower.ends_with(".gz") && !lower.ends_with(".tar.gz") {
-        let out_name = if stem.is_empty() { "extracted.bin" } else { stem };
-        let out_path = parent.join(resolve_unique_filename(parent, out_name));
+        // Avoid extracting malicious `.part.json` directly into Downloads
+        let safe_out = if stem.to_ascii_lowercase().ends_with(".part.json") {
+            format!("{}.txt", stem)
+        } else {
+            stem.to_string()
+        };
+        let out_path = parent.join(resolve_unique_filename(parent, &safe_out));
         let src = std::fs::File::open(archive_path)
             .map_err(|e| format!("Failed to open gzip archive: {}", e))?;
         let mut decoder = flate2::read::GzDecoder::new(src);
         let mut out_file = std::fs::File::create(&out_path)
             .map_err(|e| format!("Failed to create decompressed file: {}", e))?;
-        std::io::copy(&mut decoder, &mut out_file)
-            .map_err(|e| format!("Failed to decompress gzip archive: {}", e))?;
+        let mut total_bytes = 0u64;
+        if let Err(e) = copy_with_budget(&mut decoder, &mut out_file, &mut total_bytes, MAX_ARCHIVE_TOTAL_BYTES) {
+            drop(out_file);
+            let _ = std::fs::remove_file(&out_path);
+            return Err(e);
+        }
         return Ok((parent.to_path_buf(), 1));
     }
 
@@ -415,17 +494,28 @@ pub fn extract_archive_to_folder(archive_path: &Path) -> Result<(std::path::Path
     }
     std::fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Failed to create extract directory {}: {}", target_dir.display(), e))?;
+    let canon_target = std::fs::canonicalize(&target_dir).unwrap_or_else(|_| target_dir.clone());
 
     if lower.ends_with(".zip") {
         let file = std::fs::File::open(archive_path)
             .map_err(|e| format!("Failed to open ZIP archive: {}", e))?;
         let mut archive = zip::ZipArchive::new(file)
             .map_err(|e| format!("Invalid ZIP archive: {}", e))?;
+        if archive.len() > MAX_ARCHIVE_ENTRIES {
+            return Err(format!("ZIP archive exceeds safe entry limit ({})", MAX_ARCHIVE_ENTRIES));
+        }
         let mut extracted_files = 0usize;
+        let mut total_bytes = 0u64;
         for i in 0..archive.len() {
             let mut entry = archive
                 .by_index(i)
                 .map_err(|e| format!("Failed to read ZIP entry #{}: {}", i, e))?;
+            // Reject UNIX symlinks inside ZIP archives (S_IFLNK = 0o120000)
+            if let Some(mode) = entry.unix_mode() {
+                if (mode & 0o170000) == 0o120000 {
+                    continue;
+                }
+            }
             // Strict Zip-Slip defense: skip any entry with `..` or absolute path components
             let rel_path = match entry.enclosed_name() {
                 Some(p) => p.to_path_buf(),
@@ -439,11 +529,19 @@ pub fn extract_archive_to_folder(archive_path: &Path) -> Result<(std::path::Path
                 if let Some(p) = out_path.parent() {
                     std::fs::create_dir_all(p)
                         .map_err(|e| format!("Failed to create dir {}: {}", p.display(), e))?;
+                    if let Ok(canon_p) = std::fs::canonicalize(p) {
+                        if !canon_p.starts_with(&canon_target) {
+                            return Err("Unsafe ZIP path traversal blocked".to_string());
+                        }
+                    }
                 }
                 let mut out_f = std::fs::File::create(&out_path)
                     .map_err(|e| format!("Failed to write {}: {}", out_path.display(), e))?;
-                std::io::copy(&mut entry, &mut out_f)
-                    .map_err(|e| format!("Failed to extract {}: {}", out_path.display(), e))?;
+                if let Err(e) = copy_with_budget(&mut entry, &mut out_f, &mut total_bytes, MAX_ARCHIVE_TOTAL_BYTES) {
+                    drop(out_f);
+                    let _ = std::fs::remove_file(&out_path);
+                    return Err(e);
+                }
                 extracted_files += 1;
             }
         }
@@ -451,68 +549,89 @@ pub fn extract_archive_to_folder(archive_path: &Path) -> Result<(std::path::Path
     }
 
     if lower.ends_with(".tar") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-        // Tar-Slip defense: list archive entries first and reject path traversal / absolute paths
-        let mut list_cmd = std::process::Command::new("tar");
-        list_cmd.arg("-tf").arg(archive_path);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            list_cmd.creation_flags(0x08000000);
-        }
-        let list_out = list_cmd
-            .output()
-            .map_err(|e| format!("Failed to inspect tar archive: {}", e))?;
-        if !list_out.status.success() {
-            let stderr = String::from_utf8_lossy(&list_out.stderr).trim().to_string();
-            return Err(format!("tar inspection failed: {}", stderr));
-        }
-        let entries_stdout = String::from_utf8_lossy(&list_out.stdout);
-        for raw_entry in entries_stdout.lines() {
-            let entry = raw_entry.trim();
-            if entry.is_empty() {
+        // Pure-Rust tar extraction: eliminates external `tar.exe` binary planting, blocks
+        // symlinks/hardlinks/device entries, prevents path traversal, and enforces size/entry limits.
+        let file = std::fs::File::open(archive_path)
+            .map_err(|e| format!("Failed to open tar archive: {}", e))?;
+        let reader: Box<dyn std::io::Read> = if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+            Box::new(flate2::read::GzDecoder::new(file))
+        } else {
+            Box::new(file)
+        };
+        let mut archive = tar::Archive::new(reader);
+        let entries = archive
+            .entries()
+            .map_err(|e| format!("Failed to read tar entries: {}", e))?;
+
+        let mut extracted_files = 0usize;
+        let mut entry_count = 0usize;
+        let mut total_bytes = 0u64;
+
+        for entry_res in entries {
+            entry_count += 1;
+            if entry_count > MAX_ARCHIVE_ENTRIES {
+                return Err(format!("Tar archive exceeds safe entry limit ({})", MAX_ARCHIVE_ENTRIES));
+            }
+            let mut entry = entry_res.map_err(|e| format!("Invalid tar entry: {}", e))?;
+            let etype = entry.header().entry_type();
+
+            // Block symlinks, hardlinks, char/block devices, and FIFOs completely
+            if etype.is_symlink() || etype.is_hard_link() || etype.is_character_special() || etype.is_block_special() || etype.is_fifo() {
+                return Err("Unsafe symlink/hardlink/device entry in tar archive blocked".to_string());
+            }
+            if !etype.is_file() && !etype.is_dir() {
                 continue;
             }
-            if entry.starts_with('/') || entry.starts_with('\\') {
-                return Err(format!("Unsafe absolute path in tar archive blocked: {}", entry));
-            }
-            let p = Path::new(entry);
-            for comp in p.components() {
-                if matches!(comp, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)) {
-                    return Err(format!("Unsafe path traversal entry in tar archive blocked: {}", entry));
-                }
-            }
-        }
 
-        let mut cmd = std::process::Command::new("tar");
-        cmd.arg("-xf").arg(archive_path).arg("-C").arg(&target_dir);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed to run tar extractor: {}", e))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(format!("tar extraction failed: {}", stderr));
-        }
-        fn count_files_recursive(dir: &Path) -> usize {
-            let mut total = 0;
-            if let Ok(rd) = std::fs::read_dir(dir) {
-                for entry in rd.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        total += count_files_recursive(&p);
-                    } else {
-                        total += 1;
+            let rel = entry
+                .path()
+                .map_err(|e| format!("Invalid path in tar archive: {}", e))?
+                .into_owned();
+            let raw_str = rel.to_string_lossy();
+            if raw_str.starts_with('/') || raw_str.starts_with('\\') {
+                return Err(format!("Unsafe absolute path in tar archive blocked: {}", raw_str));
+            }
+            let mut clean_rel = std::path::PathBuf::new();
+            for comp in rel.components() {
+                match comp {
+                    std::path::Component::Normal(seg) => clean_rel.push(seg),
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_) => {
+                        return Err(format!("Unsafe path traversal entry in tar archive blocked: {}", raw_str));
                     }
                 }
             }
-            total
+            if clean_rel.as_os_str().is_empty() {
+                continue;
+            }
+
+            let out_path = target_dir.join(&clean_rel);
+            if etype.is_dir() {
+                std::fs::create_dir_all(&out_path)
+                    .map_err(|e| format!("Failed to create dir {}: {}", out_path.display(), e))?;
+            } else {
+                if let Some(p) = out_path.parent() {
+                    std::fs::create_dir_all(p)
+                        .map_err(|e| format!("Failed to create dir {}: {}", p.display(), e))?;
+                    if let Ok(canon_p) = std::fs::canonicalize(p) {
+                        if !canon_p.starts_with(&canon_target) {
+                            return Err("Unsafe tar path traversal blocked".to_string());
+                        }
+                    }
+                }
+                let mut out_f = std::fs::File::create(&out_path)
+                    .map_err(|e| format!("Failed to write {}: {}", out_path.display(), e))?;
+                if let Err(e) = copy_with_budget(&mut entry, &mut out_f, &mut total_bytes, MAX_ARCHIVE_TOTAL_BYTES) {
+                    drop(out_f);
+                    let _ = std::fs::remove_file(&out_path);
+                    return Err(e);
+                }
+                extracted_files += 1;
+            }
         }
-        let count = count_files_recursive(&target_dir).max(1);
-        return Ok((target_dir, count));
+        return Ok((target_dir, extracted_files));
     }
 
     Err(format!("Unsupported archive format: {}", fname))
@@ -590,7 +709,8 @@ mod tests {
         assert_eq!(loaded.etag, Some("\"abc123\"".to_string()));
         assert_eq!(loaded.chunks.len(), 2);
         assert_eq!(loaded.chunks[0].current_byte, 262144);
-        assert_eq!(loaded.custom_headers.as_ref().map(|h| h.len()), Some(2));
+        // Sensitive Cookie header must be stripped on disk while safe Referer is preserved
+        assert_eq!(loaded.custom_headers.as_ref().map(|h| h.len()), Some(1));
         assert_eq!(
             loaded.custom_headers.unwrap()[0],
             ("Referer".to_string(), "https://example.com/page".to_string())
@@ -694,6 +814,74 @@ mod tests {
         assert_eq!(std::fs::read_to_string(out_dir.join("hello.txt")).unwrap(), "superidm ok");
         assert_eq!(std::fs::read_to_string(out_dir.join("sub").join("nested.txt")).unwrap(), "nested ok");
         assert!(!dir.path().join("evil.txt").exists());
+    }
+
+    #[test]
+    fn test_extract_tar_blocks_symlinks_and_extracts_clean_files() {
+        let dir = TempDir::new().unwrap();
+        let good_tar = dir.path().join("clean.tar");
+        {
+            let f = std::fs::File::create(&good_tar).unwrap();
+            let mut builder = tar::Builder::new(f);
+            let data = b"hello from pure-rust tar";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, "docs/readme.txt", &data[..]).unwrap();
+            builder.finish().unwrap();
+        }
+        let (out_dir, count) = extract_archive_to_folder(&good_tar).expect("clean tar should extract");
+        assert_eq!(count, 1);
+        assert_eq!(std::fs::read_to_string(out_dir.join("docs").join("readme.txt")).unwrap(), "hello from pure-rust tar");
+
+        // Malicious tar containing symlink MUST be blocked
+        let bad_tar = dir.path().join("symlink.tar");
+        {
+            let f = std::fs::File::create(&bad_tar).unwrap();
+            let mut builder = tar::Builder::new(f);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            header.set_cksum();
+            builder.append_link(&mut header, "escape", "..\\..\\Windows").unwrap();
+            builder.finish().unwrap();
+        }
+        let err = extract_archive_to_folder(&bad_tar).expect_err("symlink tar must be blocked");
+        assert!(err.contains("symlink"), "Unexpected error: {}", err);
+
+        // Task ID XSS sanitization & sensitive header disk stripping
+        assert_ne!(sanitize_task_id("x' onclick='alert(1)"), "x' onclick='alert(1)");
+        assert_eq!(sanitize_task_id("550e8400-e29b-41d4-a716-446655440000"), "550e8400-e29b-41d4-a716-446655440000");
+        let meta = DownloadMetadata {
+            id: "bad\"id".to_string(),
+            url: "https://example.com/a.zip".to_string(),
+            destination: "a.zip".to_string(),
+            filename: "a.zip".to_string(),
+            total_bytes: 10,
+            status: TaskStatus::Paused,
+            etag: None,
+            last_modified: None,
+            supports_range: true,
+            num_connections: 1,
+            priority: 0,
+            category: "Auto".to_string(),
+            format_id: None,
+            custom_headers: Some(vec![
+                ("Referer".to_string(), "https://example.com/".to_string()),
+                ("Cookie".to_string(), "session=secret".to_string()),
+                ("Authorization".to_string(), "Bearer tok123".to_string()),
+            ]),
+            chunks: vec![],
+            created_at: 0,
+            updated_at: 0,
+        };
+        let clean_disk = sanitize_metadata_for_disk(&meta);
+        assert!(clean_disk.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        let hdrs = clean_disk.custom_headers.unwrap();
+        assert_eq!(hdrs.len(), 1);
+        assert_eq!(hdrs[0].0, "Referer");
     }
 }
 

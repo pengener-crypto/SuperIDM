@@ -81,6 +81,42 @@ if (btnRetryConnect) {
 }
 
 // ═══════ Settings Management ═══════
+let initialLoadedToken = '';
+
+function isHostInList(rawUrl, domains) {
+  if (!rawUrl) return false;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return domains.some(d => host === d || host.endsWith('.' + d));
+  } catch (e) {
+    return false;
+  }
+}
+
+function checkHostPermissions() {
+  const permBanner = $('#permBanner');
+  if (!permBanner || !chrome.permissions || typeof chrome.permissions.contains !== 'function') return;
+  try {
+    chrome.permissions.contains({ origins: ['<all_urls>'] }, (granted) => {
+      if (chrome.runtime.lastError) return;
+      permBanner.classList.toggle('hidden', Boolean(granted));
+    });
+  } catch (e) {}
+}
+
+const btnGrantHostPerm = $('#btnGrantHostPerm');
+if (btnGrantHostPerm) {
+  btnGrantHostPerm.addEventListener('click', () => {
+    if (!chrome.permissions || typeof chrome.permissions.request !== 'function') return;
+    chrome.permissions.request({ origins: ['<all_urls>'] }, (granted) => {
+      if (chrome.runtime.lastError) return;
+      const permBanner = $('#permBanner');
+      if (permBanner) permBanner.classList.toggle('hidden', Boolean(granted));
+    });
+  });
+}
+checkHostPermissions();
+
 function loadSettings(settings) {
   if (!settings) return;
   if ($('#togClickIntercept')) $('#togClickIntercept').checked = settings.interceptClicks !== false;
@@ -90,15 +126,17 @@ function loadSettings(settings) {
   if ($('#minSize')) $('#minSize').value = (settings.minFileSizeMB !== undefined && settings.minFileSizeMB !== null) ? settings.minFileSizeMB : 1;
 
   if ($('#fileExtsInput')) {
-    $('#fileExtsInput').value = settings.fileExtensions || DEFAULT_EXTENSIONS;
+    $('#fileExtsInput').value = settings.fileExtensions !== undefined ? settings.fileExtensions : DEFAULT_EXTENSIONS;
   }
   if ($('#excludedDomainsInput')) {
     $('#excludedDomainsInput').value = settings.excludedDomains || '';
   }
 
   chrome.storage.local.get('superidm_rpc_token', (data) => {
-    if (data.superidm_rpc_token && $('#tokenInput')) {
-      $('#tokenInput').value = data.superidm_rpc_token;
+    if (chrome.runtime.lastError) return;
+    initialLoadedToken = (data && data.superidm_rpc_token) ? String(data.superidm_rpc_token) : '';
+    if (initialLoadedToken && $('#tokenInput')) {
+      $('#tokenInput').value = initialLoadedToken;
     }
   });
 }
@@ -118,7 +156,7 @@ function gatherToggleSettings() {
 
 function gatherAllSettings() {
   return Object.assign(gatherToggleSettings(), {
-    fileExtensions: $('#fileExtsInput')?.value.trim() || DEFAULT_EXTENSIONS,
+    fileExtensions: $('#fileExtsInput') ? $('#fileExtsInput').value.trim() : DEFAULT_EXTENSIONS,
     excludedDomains: $('#excludedDomainsInput')?.value.trim() || ''
   });
 }
@@ -133,12 +171,17 @@ function saveToggleSettings() {
 function saveAllSettings() {
   const currentSettings = gatherAllSettings();
   const token = $('#tokenInput')?.value.trim() || '';
+  // Only mark tokenChanged when user actually modified the token field (avoids spurious WS disconnect/wipe)
+  const tokenActuallyChanged = Boolean(token && token !== initialLoadedToken);
+  if (tokenActuallyChanged) {
+    initialLoadedToken = token;
+  }
 
   chrome.runtime.sendMessage({
     type: 'update_settings',
     settings: currentSettings,
-    token: token,
-    tokenChanged: true,
+    token: tokenActuallyChanged ? token : undefined,
+    tokenChanged: tokenActuallyChanged,
     rulesEdited: true
   });
 }
@@ -185,29 +228,43 @@ const urlInput = $('#urlInput');
 
 if (dlBtn && urlInput) {
   dlBtn.addEventListener('click', () => {
-    const url = urlInput.value.trim();
+    let url = urlInput.value.trim();
     if (!url) return;
-    chrome.runtime.sendMessage({ type: 'download', url }, (resp) => {
-      const chip = $('#footerChip');
-      if (resp && resp.ok) {
-        urlInput.value = '';
-        urlInput.placeholder = '✅ Sent to SuperIDM!';
-        if (chip) chip.textContent = 'Sent to SuperIDM!';
-        setTimeout(() => { urlInput.placeholder = 'Paste URL here...'; }, 2000);
-      } else {
-        const errMsg = (resp && resp.error) ? resp.error : 'SuperIDM is not running';
-        if (/not running/i.test(errMsg)) {
-          updateStatus(false);
-        }
-        if (chip) chip.textContent = '❌ ' + errMsg.slice(0, 34);
-        const origVal = urlInput.value;
-        urlInput.value = '';
-        urlInput.placeholder = '❌ ' + errMsg;
-        setTimeout(() => {
-          urlInput.placeholder = 'Paste URL here...';
-          if (!urlInput.value) urlInput.value = origVal;
-        }, 2500);
+    if (!/^https?:\/\//i.test(url)) {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(url)) {
+        const chip = $('#footerChip');
+        if (chip) chip.textContent = '❌ Only HTTP/HTTPS URLs supported';
+        return;
       }
+      url = 'https://' + url;
+    }
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const activeTab = (!chrome.runtime.lastError && tabs && tabs[0]) ? tabs[0] : null;
+      const cookieCtx = activeTab
+        ? { tabId: activeTab.id, storeId: activeTab.cookieStoreId, incognito: Boolean(activeTab.incognito) }
+        : undefined;
+      chrome.runtime.sendMessage({ type: 'download', url, cookieCtx }, (resp) => {
+        const chip = $('#footerChip');
+        if (!chrome.runtime.lastError && resp && resp.ok) {
+          urlInput.value = '';
+          urlInput.placeholder = '✅ Sent to SuperIDM!';
+          if (chip) chip.textContent = 'Sent to SuperIDM!';
+          setTimeout(() => { urlInput.placeholder = 'Paste URL here...'; }, 2000);
+        } else {
+          const errMsg = (!chrome.runtime.lastError && resp && resp.error) ? resp.error : 'SuperIDM is not running';
+          if (/not running/i.test(errMsg)) {
+            updateStatus(false);
+          }
+          if (chip) chip.textContent = '❌ ' + errMsg.slice(0, 34);
+          const origVal = urlInput.value;
+          urlInput.value = '';
+          urlInput.placeholder = '❌ ' + errMsg;
+          setTimeout(() => {
+            urlInput.placeholder = 'Paste URL here...';
+            if (!urlInput.value) urlInput.value = origVal;
+          }, 2500);
+        }
+      });
     });
   });
 
@@ -274,21 +331,26 @@ function renderMedia(mediaList) {
           .replace(/\s*[-|–—]\s*(Instagram|YouTube|Facebook|TikTok).*$/i, '')
           .trim();
 
-        const isPlatform = /instagram\.com|instagr\.am|tiktok\.com|youtube\.com|youtu\.be|facebook\.com|fb\.watch|twitter\.com|x\.com|vimeo\.com/i.test(tabUrl);
-        const isInstagramCdn = /fbcdn\.net|cdninstagram\.com/i.test(m.url);
+        const PLATFORM_HOSTS = ['instagram.com', 'instagr.am', 'tiktok.com', 'youtube.com', 'youtu.be', 'facebook.com', 'fb.watch', 'twitter.com', 'x.com', 'vimeo.com'];
+        const isPlatform = isHostInList(tabUrl, PLATFORM_HOSTS);
+        const isInstagramCdn = isHostInList(m.url, ['cdninstagram.com']) || (isHostInList(m.url, ['fbcdn.net']) && isHostInList(tabUrl, ['instagram.com']));
+        const cookieCtx = activeTab
+          ? { tabId: activeTab.id, storeId: activeTab.cookieStoreId, incognito: Boolean(activeTab.incognito) }
+          : undefined;
 
         const isManifest = m.kind === 'manifest' || /\.(m3u8|mpd)(\?|#|$)/i.test(m.url);
 
         let sendPayload;
         if (isPlatform || isInstagramCdn) {
-          const targetUrl = (tabUrl && tabUrl.startsWith('http')) ? tabUrl : m.url;
+          const targetUrl = (tabUrl && /^https?:/i.test(tabUrl)) ? tabUrl : m.url;
           const cleanTitle = (rawTitle && !/^(Instagram|YouTube|Facebook|TikTok|video)$/i.test(rawTitle)) ? `${rawTitle}.mp4` : undefined;
           sendPayload = {
             type: 'download_video',
             url: targetUrl,
             filename: cleanTitle,
             format: 'bestvideo+bestaudio/best',
-            referrer: tabUrl
+            referrer: tabUrl,
+            cookieCtx
           };
         } else if (isManifest) {
           // HLS / DASH manifests are not files: the media engine has to stitch the segments
@@ -298,19 +360,21 @@ function renderMedia(mediaList) {
             url: m.url,
             filename: safeTitle ? `${safeTitle}.mp4` : undefined,
             format: 'bestvideo+bestaudio/best',
-            referrer: tabUrl
+            referrer: tabUrl,
+            cookieCtx
           };
         } else {
           sendPayload = {
             type: 'download',
             url: m.url,
             filename: shortUrl,
-            referrer: tabUrl
+            referrer: tabUrl,
+            cookieCtx
           };
         }
 
         chrome.runtime.sendMessage(sendPayload, (resp) => {
-          btn.textContent = (resp && resp.ok) ? '✅' : '❌';
+          btn.textContent = (!chrome.runtime.lastError && resp && resp.ok) ? '✅' : '❌';
           setTimeout(() => { btn.textContent = 'DL'; }, 1500);
         });
       });

@@ -50,7 +50,8 @@ impl BandwidthThrottler {
         }
     }
 
-    /// Cancellable version of `acquire`: returns `false` immediately if `cancel_rx` fires while waiting.
+    /// Cancellable version of `acquire`: returns `false` immediately if `cancel_rx` fires while waiting,
+    /// refunding unspent reserved tokens so other active downloads are not starved.
     pub async fn acquire_cancellable(
         &self,
         bytes: usize,
@@ -61,12 +62,27 @@ impl BandwidthThrottler {
         }
         let wait = self.reserve_wait(bytes).await;
         if let Some(dur) = wait {
-            tokio::select! {
+            let continued = tokio::select! {
                 _ = tokio::time::sleep(dur) => true,
                 _ = cancel_rx.changed() => !*cancel_rx.borrow(),
+            };
+            if !continued {
+                self.refund(bytes).await;
             }
+            continued
         } else {
             true
+        }
+    }
+
+    async fn refund(&self, bytes: usize) {
+        if self.limit_bps.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut state = self.inner.lock().await;
+        if state.limit_bps > 0 {
+            let limit = state.limit_bps as f64;
+            state.tokens = (state.tokens + bytes as f64).min(limit);
         }
     }
 

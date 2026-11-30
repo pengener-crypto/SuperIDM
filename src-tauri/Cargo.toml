@@ -17,7 +17,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
-tauri-plugin-shell = "2"
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", features = ["stream", "json", "rustls-tls"] }
@@ -34,6 +33,9 @@ dirs = "6"
 tempfile = "3"
 zip = { version = "1.3.0", default-features = false, features = ["deflate"] }
 flate2 = "1.0"
+tar = "0.4"
+sha2 = "0.10"
+hex = "0.4"
 
 [profile.release]
 lto = true

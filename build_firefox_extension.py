@@ -16,6 +16,14 @@ DESKTOP_FIREFOX_ZIP = os.path.join(DESKTOP_DIR, f"SuperIDM_Firefox_v{VERSION}.zi
 def build_firefox_package():
     print(f"Building SuperIDM v{VERSION} for Mozilla Firefox (AMO Ready)...")
 
+    # Safety check: never pack a personal RPC token into Firefox AMO packages
+    tok_path = os.path.join(SRC_EXT, "rpc_token.json")
+    if os.path.exists(tok_path):
+        with open(tok_path, "r", encoding="utf-8") as tf:
+            tok_data = json.load(tf)
+        if tok_data.get("token"):
+            raise RuntimeError("extension/rpc_token.json contains a non-empty token! Clear it before packaging Firefox AMO zip.")
+
     with open(os.path.join(SRC_EXT, "manifest.json"), "r", encoding="utf-8") as f:
         manifest = json.load(f)
 
