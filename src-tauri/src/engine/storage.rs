@@ -760,6 +760,7 @@ mod tests {
                 let offset = (i as u64) * 1024;
                 let data = vec![i as u8; 1024];
                 write_at_offset(&mut f, offset, &data).await.unwrap();
+                f.flush().await.unwrap();
             }));
         }
 
