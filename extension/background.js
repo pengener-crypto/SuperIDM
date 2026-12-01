@@ -70,7 +70,7 @@ function persistTabMedia() {
       if (keys.length > 30) {
         keys.slice(0, keys.length - 30).forEach(k => { delete tabMedia[k]; delete tabUrls[k]; });
       }
-      chrome.storage.session.set({ superidm_tab_media: tabMedia, superidm_tab_urls: tabUrls }).catch(() => {});
+      chrome.storage.session.set({ superidm_tab_media: tabMedia, superidm_tab_urls: tabUrls }).catch(() => { });
     } catch (e) { /* ignore */ }
   }, 350);
 }
@@ -135,15 +135,15 @@ function shouldInterceptBrowserDownload(item) {
   if (!item || !item.url) return false;
   const lower = item.url.toLowerCase();
   if (lower.startsWith('blob:') || lower.startsWith('data:') ||
-      lower.startsWith('chrome-extension://') || lower.startsWith('edge://') ||
-      lower.startsWith('moz-extension://') || lower.startsWith('about:')) {
+    lower.startsWith('chrome-extension://') || lower.startsWith('edge://') ||
+    lower.startsWith('moz-extension://') || lower.startsWith('about:')) {
     return false;
   }
   if (isUrlBypassed(item.url) || (item.finalUrl && isUrlBypassed(item.finalUrl))) {
     return false;
   }
   if (isDomainExcluded(item.url) || (item.finalUrl && isDomainExcluded(item.finalUrl)) ||
-      (item.referrer && isDomainExcluded(item.referrer))) {
+    (item.referrer && isDomainExcluded(item.referrer))) {
     return false;
   }
 
@@ -237,7 +237,7 @@ function broadcastSettingsUpdate() {
   chrome.runtime.sendMessage({
     type: 'settings_update',
     settings: settings
-  }).catch(() => {});
+  }).catch(() => { });
 
   // Notify all content scripts
   chrome.tabs.query({}, (tabs) => {
@@ -248,14 +248,14 @@ function broadcastSettingsUpdate() {
           type: 'settings_update',
           settings: settings,
           showVideoGrabber: settings.showVideoGrabber
-        }).catch(() => {});
+        }).catch(() => { });
       }
     });
   });
 }
 
 async function pushRulesToDesktop() {
-  try { await authInitPromise; } catch (e) {}
+  try { await authInitPromise; } catch (e) { }
   if (!rpcToken) await pairWithApp();
   if (!rpcToken) return false;
 
@@ -321,7 +321,7 @@ async function syncDesktopBrowserRules(force = false) {
       broadcastSettingsUpdate();
     } else if (lastDesktopRulesTs > 0 && lastDesktopRulesTs > remoteTs) {
       // Push offline Popup edits up to Desktop once reconnected
-      pushRulesToDesktop().catch(() => {});
+      pushRulesToDesktop().catch(() => { });
     }
   } catch (e) { /* desktop app offline or older version without /api/rules */ }
 }
@@ -369,7 +369,7 @@ async function pairWithApp() {
           await chrome.storage.local.set({ superidm_rpc_token: rpcToken });
           // Only bounce an already-authenticated WebSocket on token rotation;
           // during initial pairing socket.onopen is waiting on us to send the handshake.
-          if (hadPreviousToken && ws) { try { ws.close(); } catch (e) {} }
+          if (hadPreviousToken && ws) { try { ws.close(); } catch (e) { } }
         }
         paired = true;
         return true;
@@ -432,7 +432,7 @@ async function connectWS() {
     ws = socket;
 
     socket.onopen = async () => {
-      try { await authInitPromise; } catch (e) {}
+      try { await authInitPromise; } catch (e) { }
       if (!paired) await pairWithApp();
       if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
       wsConnected = paired || Boolean(rpcToken);
@@ -485,7 +485,7 @@ async function connectWS() {
 
 function broadcastStatus() {
   // 1. Notify popup (runtime message)
-  chrome.runtime.sendMessage({ type: 'status', connected: wsConnected }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'status', connected: wsConnected }).catch(() => { });
 
   // 2. Notify ALL content scripts in every tab so badges show/hide with app state
   chrome.tabs.query({}, (tabs) => {
@@ -495,7 +495,7 @@ function broadcastStatus() {
         chrome.tabs.sendMessage(tab.id, {
           type: 'connection_status',
           connected: wsConnected
-        }).catch(() => {});
+        }).catch(() => { });
       }
     });
   });
@@ -568,7 +568,7 @@ async function sendToSuperIDM(url, filename, format, headers, cookies, cookieCtx
 async function sendToSuperIDMInternal(url, filename, format, headers, cookies, cookieCtx) {
   // If token not loaded yet, try loading it
   if (!rpcToken) {
-    try { await authInitPromise; } catch (e) {}
+    try { await authInitPromise; } catch (e) { }
     if (!rpcToken) await initAuthAndSettings();
   }
 
@@ -597,7 +597,7 @@ async function sendToSuperIDMInternal(url, filename, format, headers, cookies, c
           }
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   // Sanitize filename to avoid "(3) Instagram.mp4" or generic place-holders
@@ -692,6 +692,16 @@ async function sendToSuperIDMInternal(url, filename, format, headers, cookies, c
 }
 
 // ═══════ Context Menus ═══════
+function i18nMsg(key, fallback) {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.i18n && typeof chrome.i18n.getMessage === 'function') {
+      const m = chrome.i18n.getMessage(key);
+      if (m) return m;
+    }
+  } catch (e) { }
+  return fallback;
+}
+
 function setupContextMenus() {
   try {
     chrome.contextMenus.removeAll(() => {
@@ -699,7 +709,7 @@ function setupContextMenus() {
 
       chrome.contextMenus.create({
         id: 'superidm-download-link',
-        title: 'Download with SuperIDM',
+        title: i18nMsg('ctxDownloadLink', 'Download with SuperIDM'),
         contexts: ['link', 'image', 'audio', 'video']
       }, () => {
         if (chrome.runtime.lastError) { /* consume error */ }
@@ -707,7 +717,7 @@ function setupContextMenus() {
 
       chrome.contextMenus.create({
         id: 'superidm-download-page-links',
-        title: 'Download All Links with SuperIDM',
+        title: i18nMsg('ctxDownloadAll', 'Download All Links with SuperIDM'),
         contexts: ['page']
       }, () => {
         if (chrome.runtime.lastError) { /* consume error */ }
@@ -725,7 +735,7 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  try { await authInitPromise; } catch (e) {}
+  try { await authInitPromise; } catch (e) { }
   const cookieCtx = {
     tabId: tab && tab.id ? tab.id : undefined,
     storeId: tab && tab.cookieStoreId ? tab.cookieStoreId : undefined,
@@ -748,7 +758,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
           type: 'basic',
           iconUrl: 'icons/icon128.png',
           title: 'SuperIDM',
-          message: result.error || 'Desktop app is not running. Please start SuperIDM first.'
+          message: result.error || i18nMsg('notifDesktopOffline', 'Desktop app is not running. Please start SuperIDM first.')
         });
       }
     }
@@ -759,7 +769,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
           type: 'basic',
           iconUrl: 'icons/icon128.png',
           title: 'SuperIDM',
-          message: 'This domain is in your Excluded Domains list.'
+          message: i18nMsg('notifDomainExcluded', 'This domain is in your Excluded Domains list.')
         });
         return;
       }
@@ -799,7 +809,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
             type: 'basic',
             iconUrl: 'icons/icon128.png',
             title: 'SuperIDM',
-            message: 'No downloadable links found on this page.'
+            message: i18nMsg('notifNoLinks', 'No downloadable links found on this page.')
           });
           return;
         }
@@ -820,14 +830,16 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
           type: 'basic',
           iconUrl: 'icons/icon128.png',
           title: 'SuperIDM',
-          message: sent > 0 ? `Sent ${sent} of ${urls.length} links to SuperIDM.` : (lastError || 'Desktop app is not running. Please start SuperIDM first.')
+          message: sent > 0
+            ? `${sent}/${urls.length} — ${i18nMsg('notifLinksSent', 'Sent links to SuperIDM.')}`
+            : (lastError || i18nMsg('notifDesktopOffline', 'Desktop app is not running. Please start SuperIDM first.'))
         });
       } catch (e) {
         chrome.notifications.create({
           type: 'basic',
           iconUrl: 'icons/icon128.png',
           title: 'SuperIDM',
-          message: 'Could not read links from this page.'
+          message: i18nMsg('notifReadError', 'Could not read links from this page.')
         });
       }
     }
@@ -844,12 +856,12 @@ if (onDeterminingEvent && typeof onDeterminingEvent.addListener === 'function') 
     const safeSuggest = () => {
       if (!handled) {
         handled = true;
-        try { suggest(); } catch (e) {}
+        try { suggest(); } catch (e) { }
       }
     };
 
     const run = async () => {
-      try { await authInitPromise; } catch (e) {}
+      try { await authInitPromise; } catch (e) { }
       if (!shouldInterceptBrowserDownload(item)) {
         safeSuggest();
         return;
@@ -892,7 +904,7 @@ if (onDeterminingEvent && typeof onDeterminingEvent.addListener === 'function') 
 } else if (chrome.downloads && chrome.downloads.onCreated) {
   // Firefox (Gecko) fallback download interceptor
   chrome.downloads.onCreated.addListener(async (item) => {
-    try { await authInitPromise; } catch (e) {}
+    try { await authInitPromise; } catch (e) { }
     if (!shouldInterceptBrowserDownload(item)) return;
 
     let dlUrl = item.finalUrl || item.url;
@@ -912,12 +924,12 @@ if (onDeterminingEvent && typeof onDeterminingEvent.addListener === 'function') 
         chrome.downloads.cancel(item.id, () => {
           if (chrome.runtime.lastError) {
             if (typeof chrome.downloads.removeFile === 'function') {
-              chrome.downloads.removeFile(item.id, () => { if (chrome.runtime.lastError) {} });
+              chrome.downloads.removeFile(item.id, () => { if (chrome.runtime.lastError) { } });
             }
           }
-          chrome.downloads.erase({ id: item.id }, () => { if (chrome.runtime.lastError) {} });
+          chrome.downloads.erase({ id: item.id }, () => { if (chrome.runtime.lastError) { } });
         });
-      } catch (e) {}
+      } catch (e) { }
     }
   });
 }
@@ -1008,7 +1020,7 @@ function processMediaRequest(details) {
     type: 'media_detected',
     mediaUrl: rawUrl,
     contentType: contentType
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 if (chrome.webRequest) {
@@ -1048,7 +1060,7 @@ let refreshPromise = null;
 async function refreshConnectionState() {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
-    try { await authInitPromise; } catch (e) {}
+    try { await authInitPromise; } catch (e) { }
     const online = await isServerOnline();
     if (!online) {
       paired = false;
@@ -1059,7 +1071,7 @@ async function refreshConnectionState() {
     if (ready !== wsConnected) {
       wsConnected = ready;
       if (!online && ws) {
-        try { ws.close(); } catch (e) {}
+        try { ws.close(); } catch (e) { }
         ws = null;
       }
       broadcastStatus();
@@ -1093,7 +1105,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'get_status') {
     (async () => {
-      try { await authInitPromise; } catch (e) {}
+      try { await authInitPromise; } catch (e) { }
       if (wsConnected && !msg.force) {
         sendResponse({ connected: true, settings });
       } else {
@@ -1106,12 +1118,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'update_settings') {
     (async () => {
-      try { await authInitPromise; } catch (e) {}
+      try { await authInitPromise; } catch (e) { }
       let rulesChanged = false;
       if (msg.settings) {
         if (msg.rulesEdited ||
-            (msg.settings.fileExtensions !== undefined && msg.settings.fileExtensions !== settings.fileExtensions) ||
-            (msg.settings.excludedDomains !== undefined && msg.settings.excludedDomains !== settings.excludedDomains)) {
+          (msg.settings.fileExtensions !== undefined && msg.settings.fileExtensions !== settings.fileExtensions) ||
+          (msg.settings.excludedDomains !== undefined && msg.settings.excludedDomains !== settings.excludedDomains)) {
           rulesChanged = true;
           lastDesktopRulesTs = Math.max(lastDesktopRulesTs + 1, Date.now());
         }
@@ -1120,11 +1132,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (msg.tokenChanged) {
         rpcToken = typeof msg.token === 'string' ? msg.token.trim() : '';
         paired = false;
-        if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+        if (ws) { try { ws.close(); } catch (e) { } ws = null; }
       } else if (typeof msg.token === 'string' && msg.token.trim() && msg.token.trim() !== rpcToken) {
         rpcToken = msg.token.trim();
         paired = false;
-        if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+        if (ws) { try { ws.close(); } catch (e) { } ws = null; }
       }
       saveSettings();
       broadcastSettingsUpdate();
@@ -1132,7 +1144,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         refreshConnectionState();
       }
       if (rulesChanged) {
-        pushRulesToDesktop().catch(() => {});
+        pushRulesToDesktop().catch(() => { });
       }
       sendResponse({ ok: true, settings });
     })();
@@ -1141,7 +1153,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'get_tab_media') {
     (async () => {
-      try { await authInitPromise; } catch (e) {}
+      try { await authInitPromise; } catch (e) { }
       if (sender.tab && sender.tab.id) {
         sendResponse({ media: tabMedia[sender.tab.id] || [] });
       } else {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-<title>SuperIDM &mdash; Download Engine v2.7.9</title>
+<title>SuperIDM &mdash; Download Engine v2.8.0</title>
 <meta name="description" content="SuperIDM is a high-performance download manager with multi-connection segmented downloading, queue management, and real-time bandwidth monitoring."/>
 <link href="https://fonts.googleapis.com" rel="preconnect"/>
 <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
@@ -369,7 +369,7 @@ html[dir="rtl"] .flex.items-baseline {
       </div>
       <div>
         <h1 class="text-[16px] font-bold text-primary tracking-tight" style="font-family:Inter">SuperIDM</h1>
-        <p id="brandEngineVer" class="text-[11px] text-on-surface-variant" style="font-family:'JetBrains Mono'">v2.7.9 Engine</p>
+        <p id="brandEngineVer" class="text-[11px] text-on-surface-variant" style="font-family:'JetBrains Mono'">v2.8.0 Engine</p>
       </div>
     </div>
     <button id="btnAddModal" onclick="openAddModal()" data-act="open-modal" class="w-full py-2 px-4 bg-primary-container hover:bg-primary-fixed-dim text-on-primary-container font-semibold rounded transition-all flex items-center justify-center gap-2 active:scale-95 glow-btn text-[14px]" style="font-family:Inter">
@@ -451,7 +451,7 @@ html[dir="rtl"] .flex.items-baseline {
       <span class="material-symbols-outlined text-primary text-[22px] flex-shrink-0">system_update_alt</span>
       <div class="min-w-0 flex-1">
         <div id="appUpdateBannerTitle" class="text-[13px] font-bold text-on-surface truncate" style="font-family:Inter">New SuperIDM update available</div>
-        <div id="appUpdateBannerSub" class="text-[11px] text-on-surface-variant truncate font-mono">v2.7.9 &rarr; v2.8.0</div>
+        <div id="appUpdateBannerSub" class="text-[11px] text-on-surface-variant truncate font-mono">v2.8.0 &rarr; v2.8.1</div>
         <div id="appUpdateProgressWrap" class="hidden mt-1.5 flex items-center gap-2 max-w-md">
           <div class="flex-1 h-1.5 bg-surface-container-highest rounded-full overflow-hidden">
             <div id="appUpdateProgressBar" class="h-full bg-primary transition-all duration-150" style="width:0%"></div>
@@ -467,6 +467,27 @@ html[dir="rtl"] .flex.items-baseline {
         <span id="txtBannerInstallUpdate">Download &amp; Install</span>
       </button>
       <button type="button" onclick="dismissAppUpdateBanner()" class="w-7 h-7 rounded flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-highest transition-colors" title="Dismiss">
+        <span class="material-symbols-outlined text-[16px]">close</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- NON-INTRUSIVE MICROSOFT STORE REVIEW BANNER (shown once after 10 completed downloads) -->
+  <div id="storeReviewBanner" class="hidden shrink-0 px-6 py-2.5 border-b flex items-center justify-between gap-4 flex-wrap" style="background:rgba(251,191,36,0.09);border-color:rgba(251,191,36,0.28)">
+    <div class="flex items-center gap-3 min-w-0 flex-1">
+      <span class="material-symbols-outlined text-amber-400 text-[22px] flex-shrink-0" style="font-variation-settings:'FILL' 1">star</span>
+      <div class="min-w-0 flex-1">
+        <div id="storeReviewTitle" class="text-[13px] font-bold text-on-surface truncate" style="font-family:Inter">Enjoying SuperIDM?</div>
+        <div id="storeReviewSub" class="text-[11px] text-on-surface-variant truncate">You have completed 10 downloads! A quick review on Microsoft Store helps others discover SuperIDM.</div>
+      </div>
+    </div>
+    <div class="flex items-center gap-2 flex-shrink-0">
+      <button type="button" id="btnReviewLater" onclick="snoozeStoreReview()" class="px-2.5 py-1 text-[11.5px] font-medium text-on-surface-variant hover:text-on-surface bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant rounded transition-all">Later</button>
+      <button type="button" id="btnReviewNow" onclick="openStoreReview()" class="px-3.5 py-1 text-[12px] font-semibold bg-primary-container hover:bg-primary-fixed-dim text-on-primary-container rounded flex items-center gap-1.5 transition-all active:scale-95 shadow-sm">
+        <span class="material-symbols-outlined text-[15px]" style="font-variation-settings:'FILL' 1">rate_review</span>
+        <span id="txtReviewNow">Rate on Microsoft Store</span>
+      </button>
+      <button type="button" id="btnReviewDismiss" onclick="dismissStoreReview()" class="w-7 h-7 rounded flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container-highest transition-colors" title="No thanks">
         <span class="material-symbols-outlined text-[16px]">close</span>
       </button>
     </div>
@@ -842,6 +863,10 @@ html[dir="rtl"] .flex.items-baseline {
               <span class="material-symbols-outlined text-[14px]">download</span>
               <span id="txtSettingsInstallUpdate">Install Update</span>
             </button>
+            <button onclick="openStoreReview(true)" id="btnRateAppAbout" class="px-3 py-1 bg-surface-container-highest hover:bg-surface-container-high text-amber-400 border border-outline-variant rounded text-[11px] font-semibold flex items-center gap-1.5 transition-all active:scale-95">
+              <span class="material-symbols-outlined text-[14px]" style="font-variation-settings:'FILL' 1">star</span>
+              <span id="txtRateAppAbout">Rate on Store</span>
+            </button>
             <button onclick="checkAppUpdate(true)" id="btnCheckAppUpdate" class="px-3 py-1 bg-surface-container-highest hover:bg-surface-container-high text-primary border border-outline-variant rounded text-[11px] font-semibold flex items-center gap-1.5 transition-all active:scale-95">
               <span class="material-symbols-outlined text-[14px]">system_update_alt</span>
               <span id="checkAppUpdateTxt">Check App Update</span>
@@ -849,10 +874,10 @@ html[dir="rtl"] .flex.items-baseline {
           </div>
         </div>
         <div class="grid grid-cols-4 gap-4 text-[13px]" style="font-family:'JetBrains Mono'">
-          <div class="bg-surface-container-low rounded p-3"><div id="stLblVer" class="text-[11px] text-on-surface-variant mb-1">Version</div><div id="stAppVersionVal" class="text-primary" dir="ltr">2.7.9</div></div>
+          <div class="bg-surface-container-low rounded p-3"><div id="stLblVer" class="text-[11px] text-on-surface-variant mb-1">Version</div><div id="stAppVersionVal" class="text-primary" dir="ltr">2.8.0</div></div>
           <div class="bg-surface-container-low rounded p-3"><div id="stLblEngine" class="text-[11px] text-on-surface-variant mb-1">Engine</div><div class="text-on-surface" dir="ltr">SuperIDM/Rust+Tokio</div></div>
           <div class="bg-surface-container-low rounded p-3"><div id="stLblProto" class="text-[11px] text-on-surface-variant mb-1">Protocols</div><div class="text-on-surface" dir="ltr">HTTP/HTTPS/HLS/DASH</div></div>
-          <div class="bg-surface-container-low rounded p-3"><div id="stLblBuild" class="text-[11px] text-on-surface-variant mb-1">Build</div><div id="stAppBuildDate" class="text-on-surface-variant" dir="ltr">2026.11.30</div></div>
+          <div class="bg-surface-container-low rounded p-3"><div id="stLblBuild" class="text-[11px] text-on-surface-variant mb-1">Build</div><div id="stAppBuildDate" class="text-on-surface-variant" dir="ltr">2026.12.01</div></div>
         </div>
       </div>
     </div>
@@ -5002,6 +5027,7 @@ function showCompT(dl) {
       body
     }).catch(() => {});
   }
+  try { trackCompletedForStoreReview(dl); } catch (e) {}
 }
 
 function showNotifications(ev) {
@@ -5067,7 +5093,7 @@ function playCompletionChime() {
 let gLastTitle = '';
 function updateWindowTitle(activeCount, totSpeed, avgProg) {
   const en = document.getElementById('taskbarSpeedOpt')?.checked ?? true;
-  let title = 'SuperIDM — Download Engine v2.7.9';
+  let title = 'SuperIDM — Download Engine v2.8.0';
   if (en && activeCount > 0) {
     const spdStr = fmtSpd(totSpeed);
     const pct = Math.round(avgProg * 100);
@@ -5425,16 +5451,22 @@ function toggleTheme() {
 }
 
 // ════════ LOCALIZATION (I18N) & ARABIC RTL ════════
-let curLang = 'ar';
+let curLang = 'en';
 try {
-  curLang = localStorage.getItem('superidm_lang') || 'ar';
+  const savedLang = localStorage.getItem('superidm_lang');
+  if (savedLang === 'ar' || savedLang === 'en') {
+    curLang = savedLang;
+  } else {
+    const sysLang = String((navigator.languages && navigator.languages[0]) || navigator.language || 'en').toLowerCase();
+    curLang = sysLang.startsWith('ar') ? 'ar' : 'en';
+  }
 } catch (e) {}
 
 const I18N = {
   ar: {
     // Header & Brand
     langBtn: 'English',
-    brandEngineVer: 'محرك v2.7.9 فائق السرعة',
+    brandEngineVer: 'محرك v2.8.0 فائق السرعة',
     txtAddLink: 'إضافة رابط جديد',
     txtDownloadsHdr: 'التنزيلات',
     txtNavDl: 'جارٍ التنزيل',
@@ -5712,7 +5744,7 @@ const I18N = {
   en: {
     // Header & Brand
     langBtn: 'العربية',
-    brandEngineVer: 'v2.7.9 Engine',
+    brandEngineVer: 'v2.8.0 Engine',
     txtAddLink: 'Add New Link',
     txtDownloadsHdr: 'Downloads',
     txtNavDl: 'Downloading',
@@ -6062,6 +6094,11 @@ function applyI18n() {
   if (logsExpDiag) logsExpDiag.textContent = isRtl ? 'تصدير تقرير التشخيص' : 'Export Diagnostic Report';
   const chkAppUpd = document.getElementById('checkAppUpdateTxt');
   if (chkAppUpd) chkAppUpd.textContent = isRtl ? 'فحص تحديث البرنامج' : 'Check App Update';
+  const rateAbout = document.getElementById('txtRateAppAbout');
+  if (rateAbout) rateAbout.textContent = isRtl ? 'تقييم في المتجر' : 'Rate on Store';
+  if (typeof refreshStoreReviewBannerText === 'function') {
+    refreshStoreReviewBannerText();
+  }
 
   // Preserve active category filter and tab across language switches
   const savedCat = catFilter;
@@ -6236,6 +6273,121 @@ function dismissAppUpdateBanner() {
 }
 window.dismissAppUpdateBanner = dismissAppUpdateBanner;
 
+// ════════ NON-INTRUSIVE MICROSOFT STORE REVIEW PROMPT (10+ COMPLETED DOWNLOADS) ════════
+const STORE_PRODUCT_ID = 'XP8M52XFHFS9Z2';
+const STORE_REVIEW_URI = `ms-windows-store://review/?ProductId=${STORE_PRODUCT_ID}`;
+const STORE_PDP_URI = `ms-windows-store://pdp/?ProductId=${STORE_PRODUCT_ID}`;
+const STORE_WEB_FALLBACK = `https://apps.microsoft.com/detail/${STORE_PRODUCT_ID}`;
+const STORE_REVIEW_THRESHOLD = 10;
+const STORE_REVIEW_SNOOZE_MS = 14 * 24 * 60 * 60 * 1000;
+
+function getReviewCompletedCount() {
+  try {
+    const n = parseInt(localStorage.getItem('superidm_completed_total') || '0', 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function refreshStoreReviewBannerText() {
+  const isAr = (curLang === 'ar');
+  const count = Math.max(getReviewCompletedCount(), STORE_REVIEW_THRESHOLD);
+  const titleEl = document.getElementById('storeReviewTitle');
+  const subEl = document.getElementById('storeReviewSub');
+  const laterEl = document.getElementById('btnReviewLater');
+  const nowEl = document.getElementById('txtReviewNow');
+  const disEl = document.getElementById('btnReviewDismiss');
+  if (titleEl) {
+    titleEl.textContent = isAr ? 'هل أعجبك SuperIDM؟' : 'Enjoying SuperIDM?';
+  }
+  if (subEl) {
+    subEl.textContent = isAr
+      ? `أكملت ${count} تحميلات بنجاح! تقييمك السريع في متجر مايكروسوفت يدعم تطوير البرنامج ويساعد الآخرين.`
+      : `You have completed ${count} downloads! A quick review on Microsoft Store helps others discover SuperIDM.`;
+  }
+  if (laterEl) laterEl.textContent = isAr ? 'لاحقاً' : 'Later';
+  if (nowEl) nowEl.textContent = isAr ? 'تقييم في Microsoft Store' : 'Rate on Microsoft Store';
+  if (disEl) disEl.title = isAr ? 'عدم الإظهار مجدداً' : 'No thanks';
+}
+
+function maybeShowStoreReviewBanner() {
+  try {
+    const status = localStorage.getItem('superidm_review_status');
+    if (status === 'rated' || status === 'dismissed') return;
+    const snoozeUntil = parseInt(localStorage.getItem('superidm_review_snooze_until') || '0', 10);
+    if (Number.isFinite(snoozeUntil) && Date.now() < snoozeUntil) return;
+    if (getReviewCompletedCount() < STORE_REVIEW_THRESHOLD) return;
+    const updBanner = document.getElementById('appUpdateBanner');
+    if (updBanner && !updBanner.classList.contains('hidden')) return;
+    const banner = document.getElementById('storeReviewBanner');
+    if (!banner) return;
+    refreshStoreReviewBannerText();
+    banner.classList.remove('hidden');
+  } catch (e) {}
+}
+
+function trackCompletedForStoreReview(dl) {
+  try {
+    const taskId = dl && dl.id ? String(dl.id) : `dl_${Date.now()}_${Math.random()}`;
+    let seen = [];
+    try {
+      const raw = JSON.parse(localStorage.getItem('superidm_review_seen_ids') || '[]');
+      if (Array.isArray(raw)) seen = raw;
+    } catch (e) {}
+    if (seen.includes(taskId)) return;
+    seen.push(taskId);
+    if (seen.length > 50) seen = seen.slice(-50);
+    localStorage.setItem('superidm_review_seen_ids', JSON.stringify(seen));
+    const nextCount = getReviewCompletedCount() + 1;
+    localStorage.setItem('superidm_completed_total', String(nextCount));
+    maybeShowStoreReviewBanner();
+  } catch (e) {}
+}
+
+async function openStoreReview(fromSettings) {
+  const isAr = (curLang === 'ar');
+  try {
+    localStorage.setItem('superidm_review_status', 'rated');
+  } catch (e) {}
+  const banner = document.getElementById('storeReviewBanner');
+  if (banner) banner.classList.add('hidden');
+  if (hasTauriIPC()) {
+    try {
+      await tauriCall('open_external_url', { url: STORE_REVIEW_URI });
+    } catch (e) {
+      await tauriCall('open_external_url', { url: STORE_WEB_FALLBACK }).catch(() => {});
+    }
+  } else {
+    window.open(STORE_WEB_FALLBACK, '_blank', 'noopener,noreferrer');
+  }
+  showT(
+    'success',
+    isAr ? 'شكراً لدعمك!' : 'Thank you for your support!',
+    isAr ? 'تم فتح صفحة التقييم في متجر مايكروسوفت.' : 'Opening SuperIDM review page in Microsoft Store.'
+  );
+  if (fromSettings) addLog('info', '[STORE] Opened Microsoft Store review page');
+}
+window.openStoreReview = openStoreReview;
+
+function snoozeStoreReview() {
+  try {
+    localStorage.setItem('superidm_review_snooze_until', String(Date.now() + STORE_REVIEW_SNOOZE_MS));
+  } catch (e) {}
+  const banner = document.getElementById('storeReviewBanner');
+  if (banner) banner.classList.add('hidden');
+}
+window.snoozeStoreReview = snoozeStoreReview;
+
+function dismissStoreReview() {
+  try {
+    localStorage.setItem('superidm_review_status', 'dismissed');
+  } catch (e) {}
+  const banner = document.getElementById('storeReviewBanner');
+  if (banner) banner.classList.add('hidden');
+}
+window.dismissStoreReview = dismissStoreReview;
+
 async function openUpdateReleaseNotes() {
   const fallbackUrl = 'https://github.com/pengener-crypto/SuperIDM/releases/latest';
   const rawUrl = (pendingAppUpdate && pendingAppUpdate.release_url) ? pendingAppUpdate.release_url : fallbackUrl;
@@ -6255,10 +6407,10 @@ async function installAppUpdate() {
 
   // Microsoft Store (MSIX) installations should update through the Store, never NSIS Setup
   if (info.install_channel === 'msix') {
-    const storeUrl = info.store_url || 'ms-windows-store://search/?query=SuperIDM';
+    const storeUrl = info.store_url || STORE_PDP_URI;
     showT('info', isAr ? 'تحديث Microsoft Store' : 'Microsoft Store Update', isAr ? 'جارٍ فتح صفحة SuperIDM في متجر مايكروسوفت...' : 'Opening SuperIDM in Microsoft Store...');
     if (hasTauriIPC()) {
-      await tauriCall('open_external_url', { url: storeUrl }).catch(() => tauriCall('open_external_url', { url: info.release_url }));
+      await tauriCall('open_external_url', { url: storeUrl }).catch(() => tauriCall('open_external_url', { url: STORE_WEB_FALLBACK }));
     }
     return;
   }
@@ -6797,7 +6949,7 @@ renderDLs();
 
 bindTauriEvents();
 
-const APP_VERSION = '2.7.9';
+const APP_VERSION = '2.8.0';
 let tauriInitializedOnce = false;
 
 function initTauriState() {
@@ -6891,7 +7043,7 @@ if (document.getElementById('clipMon')?.checked !== false) {
   clipInt = setInterval(chkClip, 2500);
 }
 
-addLog('info', '[INIT] SuperIDM v2.7.9 Engine started');
+addLog('info', '[INIT] SuperIDM v2.8.0 Engine started');
 addLog('info', '[READY] All buttons, modals, and download engine are 100% active');
 setTimeout(() => {
   const isAr = curLang === 'ar';

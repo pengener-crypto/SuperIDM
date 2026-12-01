@@ -2642,7 +2642,7 @@ pub async fn check_app_update(state: State<'_, AppState>) -> Result<serde_json::
         "install_channel": install_channel,
         "download_url": setup_url,
         "portable_url": portable_url,
-        "store_url": "ms-windows-store://search/?query=SuperIDM",
+        "store_url": "ms-windows-store://pdp/?ProductId=XP8M52XFHFS9Z2",
         "asset_size": asset_size,
         "release_notes": release_notes,
         "release_url": release_url,

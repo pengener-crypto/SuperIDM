@@ -1,0 +1,203 @@
+{
+  "extName": {
+    "message": "SuperIDM — مسرّع التحميل"
+  },
+  "extDesc": {
+    "message": "التقاط التحميلات وفيديوهات البث وتسريع التنزيل عبر محرك SuperIDM لسطح المكتب."
+  },
+  "statusConnecting": {
+    "message": "جاري الاتصال..."
+  },
+  "statusConnected": {
+    "message": "متصل"
+  },
+  "statusOffline": {
+    "message": "غير متصل"
+  },
+  "statusRefreshTitle": {
+    "message": "اضغط لتحديث الاتصال"
+  },
+  "footerChecking": {
+    "message": "فحص المحرك..."
+  },
+  "footerReady": {
+    "message": "المحرك متزامن وجاهز"
+  },
+  "footerOpenApp": {
+    "message": "افتح برنامج SuperIDM"
+  },
+  "footerRateBtn": {
+    "message": "تقييم"
+  },
+  "footerRateTitle": {
+    "message": "قيّم SuperIDM في المتجر"
+  },
+  "offlineTitle": {
+    "message": "برنامج SuperIDM مطلوب"
+  },
+  "offlineDesc": {
+    "message": "شغّل SuperIDM أو ثبّته مجاناً على Windows لتحميل الملفات وفيديوهات 4K بأقصى سرعة."
+  },
+  "offlineBtnStore": {
+    "message": "تحميل من متجر Microsoft"
+  },
+  "offlineBtnDirect": {
+    "message": "مثبّت مباشر"
+  },
+  "offlineBtnRetry": {
+    "message": "إعادة المحاولة"
+  },
+  "offlineBtnChecking": {
+    "message": "جاري الفحص..."
+  },
+  "permTitle": {
+    "message": "إذن الوصول للمواقع مطلوب"
+  },
+  "permDesc": {
+    "message": "اسمح لـ SuperIDM باكتشاف الفيديوهات والملفات في المواقع التي تزورها."
+  },
+  "permBtnGrant": {
+    "message": "منح إذن المواقع"
+  },
+  "tabQuick": {
+    "message": "تحميل سريع"
+  },
+  "tabCapture": {
+    "message": "الالتقاط والاختصارات"
+  },
+  "tabRules": {
+    "message": "الصيغ والقواعد"
+  },
+  "lblQuickDownload": {
+    "message": "تحميل سريع"
+  },
+  "phPasteUrl": {
+    "message": "ألصق الرابط هنا..."
+  },
+  "titleSendToApp": {
+    "message": "إرسال إلى SuperIDM"
+  },
+  "lblDetectedMedia": {
+    "message": "الوسائط المكتشفة"
+  },
+  "mediaEmpty": {
+    "message": "لم يتم اكتشاف وسائط في هذه الصفحة"
+  },
+  "mediaStreamLabel": {
+    "message": "بث مباشر (HLS/DASH)"
+  },
+  "btnDlShort": {
+    "message": "تحميل"
+  },
+  "lblCaptureSettings": {
+    "message": "إعدادات الالتقاط"
+  },
+  "lblClickIntercept": {
+    "message": "التقاط النقرات فوراً"
+  },
+  "titleClickIntercept": {
+    "message": "التقاط روابط التحميل فور النقر عليها في صفحة الويب"
+  },
+  "lblCatchBrowser": {
+    "message": "التقاط تنزيلات المتصفح"
+  },
+  "titleCatchBrowser": {
+    "message": "تحويل تنزيلات المتصفح والروابط الديناميكية إلى SuperIDM"
+  },
+  "lblShowGrabber": {
+    "message": "إظهار زر تحميل الفيديو"
+  },
+  "titleShowGrabber": {
+    "message": "إظهار الزر العائم فوق مشغلات الفيديو (يوتيوب، إنستغرام، فيسبوك...)"
+  },
+  "lblSniffMedia": {
+    "message": "اكتشاف بث الوسائط"
+  },
+  "titleSniffMedia": {
+    "message": "اكتشاف قوائم البث HLS وDASH والوسائط المباشرة"
+  },
+  "lblHotkeys": {
+    "message": "اختصارات لوحة المفاتيح"
+  },
+  "hotkeyAltDesc": {
+    "message": "تجاوز SuperIDM والتحميل عبر المتصفح"
+  },
+  "hotkeyForceDesc": {
+    "message": "إجبار التحميل بـ SuperIDM لأي رابط"
+  },
+  "lblFileTypes": {
+    "message": "صيغ الملفات الملتقطة"
+  },
+  "btnDefault": {
+    "message": "افتراضي"
+  },
+  "titleResetExts": {
+    "message": "إعادة تعيين الصيغ الافتراضية"
+  },
+  "lblExcludedSites": {
+    "message": "المواقع المستثناة (بدون التقاط)"
+  },
+  "lblMinFileSize": {
+    "message": "الحد الأدنى للحجم (MB)"
+  },
+  "lblSecurityToken": {
+    "message": "رمز الأمان"
+  },
+  "titleSecurityToken": {
+    "message": "رمز الأمان المشترك مع برنامج سطح المكتب"
+  },
+  "phAutoToken": {
+    "message": "متزامن تلقائياً..."
+  },
+  "btnSaveSettings": {
+    "message": "حفظ الإعدادات"
+  },
+  "btnSaved": {
+    "message": "تم الحفظ!"
+  },
+  "msgSentToApp": {
+    "message": "تم الإرسال إلى SuperIDM!"
+  },
+  "msgOnlyHttp": {
+    "message": "يُدعم HTTP/HTTPS فقط"
+  },
+  "msgNotRunning": {
+    "message": "برنامج SuperIDM غير شغال"
+  },
+  "ctxDownloadLink": {
+    "message": "تحميل بواسطة SuperIDM"
+  },
+  "ctxDownloadAll": {
+    "message": "تحميل جميع الروابط بـ SuperIDM"
+  },
+  "notifDesktopOffline": {
+    "message": "برنامج سطح المكتب غير شغال. يرجى تشغيل SuperIDM أولاً."
+  },
+  "notifDomainExcluded": {
+    "message": "هذا الموقع موجود ضمن قائمة المواقع المستثناة."
+  },
+  "notifNoLinks": {
+    "message": "لم يتم العثور على روابط قابلة للتحميل في هذه الصفحة."
+  },
+  "notifReadError": {
+    "message": "تعذّرت قراءة الروابط من هذه الصفحة."
+  },
+  "notifLinksSent": {
+    "message": "تم إرسال الروابط إلى SuperIDM."
+  },
+  "btnFloatingDownload": {
+    "message": "تحميل"
+  },
+  "btnFloatingAudio": {
+    "message": "تحميل الصوت"
+  },
+  "toastStarting": {
+    "message": "جاري بدء التحميل في SuperIDM..."
+  },
+  "toastExtError": {
+    "message": "خطأ في إضافة SuperIDM"
+  },
+  "toastNoInstagram": {
+    "message": "تعذّر العثور على رابط فيديو إنستغرام"
+  }
+}

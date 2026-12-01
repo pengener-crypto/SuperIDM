@@ -321,13 +321,25 @@
     }
   }
 
+  function i18nMsg(key, fallback) {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.i18n && typeof chrome.i18n.getMessage === 'function') {
+        const m = chrome.i18n.getMessage(key);
+        if (m) return m;
+      }
+    } catch (e) { }
+    return fallback;
+  }
+
   function createBadgeContent(isAudio, customText) {
     const mainBtn = document.createElement('div');
     mainBtn.className = 'superidm-btn-main';
     mainBtn.appendChild(parseSVG(ARROW_SVG));
     const txt = document.createElement('span');
     txt.className = 'superidm-btn-text';
-    txt.textContent = customText || (isAudio ? 'Download Audio' : 'Download');
+    txt.textContent = customText || (isAudio
+      ? i18nMsg('btnFloatingAudio', 'Download Audio')
+      : i18nMsg('btnFloatingDownload', 'Download'));
     mainBtn.appendChild(txt);
 
     const chevBtn = document.createElement('div');
@@ -544,7 +556,7 @@
         } else if (location.pathname.match(/\/(reel|reels|p|tv)\/([A-Za-z0-9_-]{9,15})/i)) {
           targetUrl = location.href;
         } else {
-          showToast('❌ Could not locate Instagram video stream');
+          showToast('❌ ' + i18nMsg('toastNoInstagram', 'Could not locate Instagram video stream'));
           return;
         }
       }
@@ -560,7 +572,7 @@
       }
     }
 
-    showToast(`Starting download in SuperIDM...`);
+    showToast(i18nMsg('toastStarting', 'Starting download in SuperIDM...'));
 
     // Inside cross-origin video embed iframes (e.g. player.vimeo.com), send embedding page as Referer
     const effectiveReferrer = (window !== window.top && document.referrer && /^https?:/i.test(document.referrer))
@@ -575,13 +587,13 @@
       referrer: effectiveReferrer
     }, (resp) => {
       if (chrome.runtime.lastError) {
-        showToast(`❌ SuperIDM extension error`);
+        showToast('❌ ' + i18nMsg('toastExtError', 'SuperIDM extension error'));
         return;
       }
       if (resp && resp.ok) {
-        showToast(`Downloading ${qualityLabel || 'Video'}: "${title.substring(0, 25)}..."`);
+        showToast(`${i18nMsg('btnFloatingDownload', 'Download')} ${qualityLabel || ''}: "${title.substring(0, 25)}..."`);
       } else {
-        showToast(`❌ ${resp?.error || 'SuperIDM is not running'}`);
+        showToast(`❌ ${resp?.error || i18nMsg('msgNotRunning', 'SuperIDM is not running')}`);
       }
     });
   }

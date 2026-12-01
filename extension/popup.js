@@ -6,7 +6,64 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => document.querySelectorAll(sel);
 
 const DEFAULT_EXTENSIONS = '3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 DEB DMG DOCX EXE FLAC FLV GZ ISO LZH M4A M4V MKV MOV MP3 MP4 MPG MSI OGG PDF PPTX RAR RPM TAR TORRENT WAV WMA WMV XAPK XLSX ZIP';
-const DESKTOP_APP_DOWNLOAD_URL = 'https://github.com/pengener-crypto/SuperIDM/releases/latest';
+const MICROSOFT_STORE_URL = 'https://apps.microsoft.com/detail/XP8M52XFHFS9Z2';
+const DIRECT_INSTALLER_URL = 'https://github.com/pengener-crypto/SuperIDM/releases/latest';
+const CHROME_STORE_REVIEW_URL = 'https://chromewebstore.google.com/detail/superidm-%E2%80%94-download-accel/hacedobdgfgjhfoldlhiaddmlndkofdo/reviews';
+const EDGE_STORE_URL = 'https://microsoftedge.microsoft.com/addons/detail/superidm-%E2%80%94-download-accel/kajmocggiabnnpepieigndpjefjbnjem';
+const FIREFOX_AMO_URL = 'https://addons.mozilla.org/firefox/addon/superidm-download-accelerator/reviews/';
+
+// ═══════ i18n Helper (Chrome / Edge / Firefox WebExtension _locales) ═══════
+function t(key, fallback) {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.i18n && typeof chrome.i18n.getMessage === 'function') {
+      const msg = chrome.i18n.getMessage(key);
+      if (msg) return msg;
+    }
+  } catch (e) { }
+  return fallback !== undefined ? fallback : key;
+}
+
+function openExternalTab(url) {
+  if (typeof chrome !== 'undefined' && chrome.tabs && typeof chrome.tabs.create === 'function') {
+    chrome.tabs.create({ url });
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function getExtensionStoreReviewUrl() {
+  const ua = (navigator.userAgent || '').toLowerCase();
+  if (ua.includes('firefox/')) return FIREFOX_AMO_URL;
+  if (ua.includes('edg/')) return EDGE_STORE_URL;
+  return CHROME_STORE_REVIEW_URL;
+}
+
+function applyPopupI18n() {
+  try {
+    const dir = t('@@bidi_dir', 'ltr');
+    document.documentElement.dir = dir === 'rtl' ? 'rtl' : 'ltr';
+    if (typeof chrome !== 'undefined' && chrome.i18n && typeof chrome.i18n.getUILanguage === 'function') {
+      document.documentElement.lang = chrome.i18n.getUILanguage() || 'en';
+    }
+  } catch (e) { }
+
+  $$('[data-i18n]').forEach(el => {
+    const key = el.getAttribute('data-i18n');
+    const translated = t(key, el.textContent);
+    if (translated) el.textContent = translated;
+  });
+  $$('[data-i18n-placeholder]').forEach(el => {
+    const key = el.getAttribute('data-i18n-placeholder');
+    const translated = t(key, el.getAttribute('placeholder') || '');
+    if (translated) el.setAttribute('placeholder', translated);
+  });
+  $$('[data-i18n-title]').forEach(el => {
+    const key = el.getAttribute('data-i18n-title');
+    const translated = t(key, el.getAttribute('title') || '');
+    if (translated) el.setAttribute('title', translated);
+  });
+}
+applyPopupI18n();
 
 // ═══════ Tab Switching ═══════
 $$('.popup-tab').forEach(tabBtn => {
@@ -30,12 +87,12 @@ function updateStatus(connected) {
   const isOnline = Boolean(connected);
   if (isOnline) {
     badge.className = 'status-badge connected';
-    text.textContent = 'Connected';
-    if (chip) chip.textContent = 'Engine Sync Ready';
+    text.textContent = t('statusConnected', 'Connected');
+    if (chip) chip.textContent = t('footerReady', 'Engine Sync Ready');
   } else {
     badge.className = 'status-badge disconnected';
-    text.textContent = 'Offline';
-    if (chip) chip.textContent = 'Open SuperIDM App';
+    text.textContent = t('statusOffline', 'Offline');
+    if (chip) chip.textContent = t('footerOpenApp', 'Open SuperIDM App');
   }
   if (banner) {
     banner.classList.toggle('hidden', isOnline);
@@ -44,7 +101,7 @@ function updateStatus(connected) {
 
 function forceRefreshConnection(onDone) {
   const text = $('#statusText');
-  if (text) text.textContent = 'Connecting...';
+  if (text) text.textContent = t('statusConnecting', 'Connecting...');
   chrome.runtime.sendMessage({ type: 'get_status', force: true }, (resp) => {
     const ok = !chrome.runtime.lastError && Boolean(resp && resp.connected);
     updateStatus(ok);
@@ -59,23 +116,27 @@ if (statusBadgeEl) {
 
 const btnDownloadDesktopApp = $('#btnDownloadDesktopApp');
 if (btnDownloadDesktopApp) {
-  btnDownloadDesktopApp.addEventListener('click', () => {
-    if (typeof chrome !== 'undefined' && chrome.tabs && typeof chrome.tabs.create === 'function') {
-      chrome.tabs.create({ url: DESKTOP_APP_DOWNLOAD_URL });
-    } else {
-      window.open(DESKTOP_APP_DOWNLOAD_URL, '_blank', 'noopener,noreferrer');
-    }
-  });
+  btnDownloadDesktopApp.addEventListener('click', () => openExternalTab(MICROSOFT_STORE_URL));
+}
+
+const btnDirectInstaller = $('#btnDirectInstaller');
+if (btnDirectInstaller) {
+  btnDirectInstaller.addEventListener('click', () => openExternalTab(DIRECT_INSTALLER_URL));
+}
+
+const btnRateExtension = $('#btnRateExtension');
+if (btnRateExtension) {
+  btnRateExtension.addEventListener('click', () => openExternalTab(getExtensionStoreReviewUrl()));
 }
 
 const btnRetryConnect = $('#btnRetryConnect');
 if (btnRetryConnect) {
   btnRetryConnect.addEventListener('click', () => {
     btnRetryConnect.disabled = true;
-    btnRetryConnect.textContent = 'Checking...';
+    btnRetryConnect.textContent = t('offlineBtnChecking', 'Checking...');
     forceRefreshConnection(() => {
       btnRetryConnect.disabled = false;
-      btnRetryConnect.textContent = 'Retry';
+      btnRetryConnect.textContent = t('offlineBtnRetry', 'Retry');
     });
   });
 }
@@ -101,7 +162,7 @@ function checkHostPermissions() {
       if (chrome.runtime.lastError) return;
       permBanner.classList.toggle('hidden', Boolean(granted));
     });
-  } catch (e) {}
+  } catch (e) { }
 }
 
 const btnGrantHostPerm = $('#btnGrantHostPerm');
@@ -201,8 +262,8 @@ const saveRulesBtn = $('#saveRulesBtn');
 if (saveRulesBtn) {
   saveRulesBtn.addEventListener('click', () => {
     saveAllSettings();
-    const orig = saveRulesBtn.textContent;
-    saveRulesBtn.textContent = 'Saved! ✅';
+    const orig = t('btnSaveSettings', 'Save Settings');
+    saveRulesBtn.textContent = t('btnSaved', 'Saved!') + ' ✅';
     saveRulesBtn.style.background = '#00e676';
     setTimeout(() => {
       saveRulesBtn.textContent = orig;
@@ -233,7 +294,7 @@ if (dlBtn && urlInput) {
     if (!/^https?:\/\//i.test(url)) {
       if (/^[a-z][a-z0-9+.-]*:/i.test(url)) {
         const chip = $('#footerChip');
-        if (chip) chip.textContent = '❌ Only HTTP/HTTPS URLs supported';
+        if (chip) chip.textContent = '❌ ' + t('msgOnlyHttp', 'Only HTTP/HTTPS URLs supported');
         return;
       }
       url = 'https://' + url;
@@ -247,11 +308,11 @@ if (dlBtn && urlInput) {
         const chip = $('#footerChip');
         if (!chrome.runtime.lastError && resp && resp.ok) {
           urlInput.value = '';
-          urlInput.placeholder = '✅ Sent to SuperIDM!';
-          if (chip) chip.textContent = 'Sent to SuperIDM!';
-          setTimeout(() => { urlInput.placeholder = 'Paste URL here...'; }, 2000);
+          urlInput.placeholder = '✅ ' + t('msgSentToApp', 'Sent to SuperIDM!');
+          if (chip) chip.textContent = t('msgSentToApp', 'Sent to SuperIDM!');
+          setTimeout(() => { urlInput.placeholder = t('phPasteUrl', 'Paste URL here...'); }, 2000);
         } else {
-          const errMsg = (!chrome.runtime.lastError && resp && resp.error) ? resp.error : 'SuperIDM is not running';
+          const errMsg = (!chrome.runtime.lastError && resp && resp.error) ? resp.error : t('msgNotRunning', 'SuperIDM is not running');
           if (/not running/i.test(errMsg)) {
             updateStatus(false);
           }
@@ -260,7 +321,7 @@ if (dlBtn && urlInput) {
           urlInput.value = '';
           urlInput.placeholder = '❌ ' + errMsg;
           setTimeout(() => {
-            urlInput.placeholder = 'Paste URL here...';
+            urlInput.placeholder = t('phPasteUrl', 'Paste URL here...');
             if (!urlInput.value) urlInput.value = origVal;
           }, 2500);
         }
@@ -285,7 +346,7 @@ function renderMedia(mediaList) {
     container.textContent = '';
     const empty = document.createElement('div');
     empty.className = 'media-empty';
-    empty.textContent = 'No media detected on this tab';
+    empty.textContent = t('mediaEmpty', 'No media detected on this tab');
     container.appendChild(empty);
     return;
   }
@@ -299,7 +360,7 @@ function renderMedia(mediaList) {
     try {
       const urlObj = new URL(m.url);
       shortUrl = urlObj.pathname.split('/').pop() || urlObj.hostname;
-    } catch (e) {}
+    } catch (e) { }
 
     const info = document.createElement('div');
     info.className = 'media-info';
@@ -309,7 +370,7 @@ function renderMedia(mediaList) {
     nameEl.textContent = shortUrl;
     const typeEl = document.createElement('div');
     typeEl.className = 'media-type';
-    const kindLabel = m.kind === 'manifest' ? 'Stream (HLS/DASH)' : (m.type || 'media');
+    const kindLabel = m.kind === 'manifest' ? t('mediaStreamLabel', 'Stream (HLS/DASH)') : (m.type || 'media');
     const sizeLabel = m.size > 0 ? ' · ' + (m.size >= 1073741824 ? (m.size / 1073741824).toFixed(2) + ' GB' : (m.size / 1048576).toFixed(1) + ' MB') : '';
     typeEl.textContent = kindLabel + sizeLabel;
     info.appendChild(nameEl);
@@ -318,7 +379,8 @@ function renderMedia(mediaList) {
 
     const btn = document.createElement('button');
     btn.className = 'media-dl-btn';
-    btn.textContent = 'DL';
+    const dlLabel = t('btnDlShort', 'DL');
+    btn.textContent = dlLabel;
     btn.addEventListener('click', () => {
       btn.textContent = '⏳';
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -375,7 +437,7 @@ function renderMedia(mediaList) {
 
         chrome.runtime.sendMessage(sendPayload, (resp) => {
           btn.textContent = (!chrome.runtime.lastError && resp && resp.ok) ? '✅' : '❌';
-          setTimeout(() => { btn.textContent = 'DL'; }, 1500);
+          setTimeout(() => { btn.textContent = dlLabel; }, 1500);
         });
       });
     });

@@ -1,0 +1,203 @@
+{
+  "extName": {
+    "message": "SuperIDM — İndirme Hızlandırıcı"
+  },
+  "extDesc": {
+    "message": "İndirmeleri yakalayın, akış videolarını indirin ve SuperIDM masaüstü motoruyla hızlandırın."
+  },
+  "statusConnecting": {
+    "message": "Bağlanıyor..."
+  },
+  "statusConnected": {
+    "message": "Bağlı"
+  },
+  "statusOffline": {
+    "message": "Çevrimdışı"
+  },
+  "statusRefreshTitle": {
+    "message": "Bağlantıyı yenilemek için tıklayın"
+  },
+  "footerChecking": {
+    "message": "Motor kontrol ediliyor..."
+  },
+  "footerReady": {
+    "message": "Motor Hazır"
+  },
+  "footerOpenApp": {
+    "message": "SuperIDM'i Açın"
+  },
+  "footerRateBtn": {
+    "message": "Puanla"
+  },
+  "footerRateTitle": {
+    "message": "Mağazada SuperIDM'i puanlayın"
+  },
+  "offlineTitle": {
+    "message": "SuperIDM Masaüstü Uygulaması Gerekli"
+  },
+  "offlineDesc": {
+    "message": "32 bağlantılı hızlı dosya ve 4K video indirmeleri için SuperIDM'i başlatın veya Windows'a ücretsiz kurun."
+  },
+  "offlineBtnStore": {
+    "message": "Microsoft Store'dan İndir"
+  },
+  "offlineBtnDirect": {
+    "message": "Doğrudan EXE"
+  },
+  "offlineBtnRetry": {
+    "message": "Tekrar Dene"
+  },
+  "offlineBtnChecking": {
+    "message": "Kontrol ediliyor..."
+  },
+  "permTitle": {
+    "message": "Web Sitesi İzni Gerekli"
+  },
+  "permDesc": {
+    "message": "SuperIDM'in ziyaret ettiğiniz sitelerdeki video ve indirmeleri algılamasına izin verin."
+  },
+  "permBtnGrant": {
+    "message": "İzin Ver"
+  },
+  "tabQuick": {
+    "message": "Hızlı İndir"
+  },
+  "tabCapture": {
+    "message": "Yakalama"
+  },
+  "tabRules": {
+    "message": "Dosya Türleri"
+  },
+  "lblQuickDownload": {
+    "message": "Hızlı İndirme"
+  },
+  "phPasteUrl": {
+    "message": "Bağlantıyı buraya yapıştırın..."
+  },
+  "titleSendToApp": {
+    "message": "SuperIDM'e Gönder"
+  },
+  "lblDetectedMedia": {
+    "message": "Algılanan Medyalar"
+  },
+  "mediaEmpty": {
+    "message": "Bu sekmede medya algılanmadı"
+  },
+  "mediaStreamLabel": {
+    "message": "Akış (HLS/DASH)"
+  },
+  "btnDlShort": {
+    "message": "İndir"
+  },
+  "lblCaptureSettings": {
+    "message": "Yakalama Ayarları"
+  },
+  "lblClickIntercept": {
+    "message": "Anında Tıklama Yakalama"
+  },
+  "titleClickIntercept": {
+    "message": "Web sayfasındaki indirme bağlantılarını tıklanır tıklanmaz yakala"
+  },
+  "lblCatchBrowser": {
+    "message": "Tarayıcı İndirmelerini Yakala"
+  },
+  "titleCatchBrowser": {
+    "message": "Tarayıcı indirmelerini ve dinamik bağlantıları yakala"
+  },
+  "lblShowGrabber": {
+    "message": "Video İndirme Düğmesini Göster"
+  },
+  "titleShowGrabber": {
+    "message": "Video oynatıcıların üzerinde indirme düğmesi göster"
+  },
+  "lblSniffMedia": {
+    "message": "Medya Akışlarını Algıla"
+  },
+  "titleSniffMedia": {
+    "message": "HLS, DASH ve canlı medya listelerini algıla"
+  },
+  "lblHotkeys": {
+    "message": "Klavye Kısayolları"
+  },
+  "hotkeyAltDesc": {
+    "message": "SuperIDM'i atla ve tarayıcıyla indir"
+  },
+  "hotkeyForceDesc": {
+    "message": "Herhangi bir bağlantıyı SuperIDM ile indir"
+  },
+  "lblFileTypes": {
+    "message": "Yakalanacak Dosya Türleri"
+  },
+  "btnDefault": {
+    "message": "Varsayılan"
+  },
+  "titleResetExts": {
+    "message": "Standart uzantılara sıfırla"
+  },
+  "lblExcludedSites": {
+    "message": "Hariç Tutulan Siteler"
+  },
+  "lblMinFileSize": {
+    "message": "Min. Dosya Boyutu (MB)"
+  },
+  "lblSecurityToken": {
+    "message": "Güvenlik Anahtarı"
+  },
+  "titleSecurityToken": {
+    "message": "Masaüstü motorla paylaşılan güvenlik anahtarı"
+  },
+  "phAutoToken": {
+    "message": "Otomatik senkronize..."
+  },
+  "btnSaveSettings": {
+    "message": "Ayarları Kaydet"
+  },
+  "btnSaved": {
+    "message": "Kaydedildi!"
+  },
+  "msgSentToApp": {
+    "message": "SuperIDM'e gönderildi!"
+  },
+  "msgOnlyHttp": {
+    "message": "Yalnızca HTTP/HTTPS desteklenir"
+  },
+  "msgNotRunning": {
+    "message": "SuperIDM çalışmıyor"
+  },
+  "ctxDownloadLink": {
+    "message": "SuperIDM ile İndir"
+  },
+  "ctxDownloadAll": {
+    "message": "Tüm Bağlantıları SuperIDM ile İndir"
+  },
+  "notifDesktopOffline": {
+    "message": "Masaüstü uygulaması çalışmıyor. Lütfen önce SuperIDM'i başlatın."
+  },
+  "notifDomainExcluded": {
+    "message": "Bu site hariç tutulanlar listenizde."
+  },
+  "notifNoLinks": {
+    "message": "Bu sayfada indirilebilir bağlantı bulunamadı."
+  },
+  "notifReadError": {
+    "message": "Bu sayfadaki bağlantılar okunamadı."
+  },
+  "notifLinksSent": {
+    "message": "Bağlantılar SuperIDM'e gönderildi."
+  },
+  "btnFloatingDownload": {
+    "message": "İndir"
+  },
+  "btnFloatingAudio": {
+    "message": "Sesi İndir"
+  },
+  "toastStarting": {
+    "message": "SuperIDM'de indirme başlatılıyor..."
+  },
+  "toastExtError": {
+    "message": "SuperIDM uzantı hatası"
+  },
+  "toastNoInstagram": {
+    "message": "Instagram video akışı bulunamadı"
+  }
+}

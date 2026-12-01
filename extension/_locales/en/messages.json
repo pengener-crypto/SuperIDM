@@ -1,0 +1,203 @@
+{
+  "extName": {
+    "message": "SuperIDM — Download Accelerator"
+  },
+  "extDesc": {
+    "message": "Intercept downloads, grab streaming videos, and accelerate downloads with SuperIDM desktop engine."
+  },
+  "statusConnecting": {
+    "message": "Connecting..."
+  },
+  "statusConnected": {
+    "message": "Connected"
+  },
+  "statusOffline": {
+    "message": "Offline"
+  },
+  "statusRefreshTitle": {
+    "message": "Click to refresh connection"
+  },
+  "footerChecking": {
+    "message": "Checking Engine..."
+  },
+  "footerReady": {
+    "message": "Engine Sync Ready"
+  },
+  "footerOpenApp": {
+    "message": "Open SuperIDM App"
+  },
+  "footerRateBtn": {
+    "message": "Rate"
+  },
+  "footerRateTitle": {
+    "message": "Rate SuperIDM in the store"
+  },
+  "offlineTitle": {
+    "message": "SuperIDM Desktop App Required"
+  },
+  "offlineDesc": {
+    "message": "Start SuperIDM or install it free on Windows for 32-thread & 4K video downloads."
+  },
+  "offlineBtnStore": {
+    "message": "Get on Microsoft Store"
+  },
+  "offlineBtnDirect": {
+    "message": "Direct EXE"
+  },
+  "offlineBtnRetry": {
+    "message": "Retry"
+  },
+  "offlineBtnChecking": {
+    "message": "Checking..."
+  },
+  "permTitle": {
+    "message": "Website Access Required"
+  },
+  "permDesc": {
+    "message": "Allow SuperIDM to detect videos & downloads on websites you visit."
+  },
+  "permBtnGrant": {
+    "message": "Grant Website Access"
+  },
+  "tabQuick": {
+    "message": "Quick DL"
+  },
+  "tabCapture": {
+    "message": "Capture & Keys"
+  },
+  "tabRules": {
+    "message": "File Types"
+  },
+  "lblQuickDownload": {
+    "message": "Quick Download"
+  },
+  "phPasteUrl": {
+    "message": "Paste URL here..."
+  },
+  "titleSendToApp": {
+    "message": "Send to SuperIDM"
+  },
+  "lblDetectedMedia": {
+    "message": "Detected Media Streams"
+  },
+  "mediaEmpty": {
+    "message": "No media detected on this tab"
+  },
+  "mediaStreamLabel": {
+    "message": "Stream (HLS/DASH)"
+  },
+  "btnDlShort": {
+    "message": "DL"
+  },
+  "lblCaptureSettings": {
+    "message": "Capture Settings"
+  },
+  "lblClickIntercept": {
+    "message": "Instant Click Interception"
+  },
+  "titleClickIntercept": {
+    "message": "Intercept download links immediately upon clicking them on a webpage"
+  },
+  "lblCatchBrowser": {
+    "message": "Catch Browser Downloads"
+  },
+  "titleCatchBrowser": {
+    "message": "Intercept browser downloads shelf and dynamic redirect links"
+  },
+  "lblShowGrabber": {
+    "message": "Show Video Grabber"
+  },
+  "titleShowGrabber": {
+    "message": "Show floating button over video players (YouTube, Instagram, Facebook...)"
+  },
+  "lblSniffMedia": {
+    "message": "Sniff Media Streams"
+  },
+  "titleSniffMedia": {
+    "message": "Sniff HLS, DASH, and streaming media playlists"
+  },
+  "lblHotkeys": {
+    "message": "Keyboard Shortcuts"
+  },
+  "hotkeyAltDesc": {
+    "message": "Bypass SuperIDM & download with browser"
+  },
+  "hotkeyForceDesc": {
+    "message": "Force SuperIDM download on any link"
+  },
+  "lblFileTypes": {
+    "message": "File Types to Intercept"
+  },
+  "btnDefault": {
+    "message": "Default"
+  },
+  "titleResetExts": {
+    "message": "Reset to standard download extensions"
+  },
+  "lblExcludedSites": {
+    "message": "Excluded Sites (Do Not Intercept)"
+  },
+  "lblMinFileSize": {
+    "message": "Min File Size (MB)"
+  },
+  "lblSecurityToken": {
+    "message": "Security Token"
+  },
+  "titleSecurityToken": {
+    "message": "Security token shared with desktop engine"
+  },
+  "phAutoToken": {
+    "message": "Auto-synced token..."
+  },
+  "btnSaveSettings": {
+    "message": "Save Settings"
+  },
+  "btnSaved": {
+    "message": "Saved!"
+  },
+  "msgSentToApp": {
+    "message": "Sent to SuperIDM!"
+  },
+  "msgOnlyHttp": {
+    "message": "Only HTTP/HTTPS URLs supported"
+  },
+  "msgNotRunning": {
+    "message": "SuperIDM is not running"
+  },
+  "ctxDownloadLink": {
+    "message": "Download with SuperIDM"
+  },
+  "ctxDownloadAll": {
+    "message": "Download All Links with SuperIDM"
+  },
+  "notifDesktopOffline": {
+    "message": "Desktop app is not running. Please start SuperIDM first."
+  },
+  "notifDomainExcluded": {
+    "message": "This domain is in your Excluded Domains list."
+  },
+  "notifNoLinks": {
+    "message": "No downloadable links found on this page."
+  },
+  "notifReadError": {
+    "message": "Could not read links from this page."
+  },
+  "notifLinksSent": {
+    "message": "Sent links to SuperIDM."
+  },
+  "btnFloatingDownload": {
+    "message": "Download"
+  },
+  "btnFloatingAudio": {
+    "message": "Download Audio"
+  },
+  "toastStarting": {
+    "message": "Starting download in SuperIDM..."
+  },
+  "toastExtError": {
+    "message": "SuperIDM extension error"
+  },
+  "toastNoInstagram": {
+    "message": "Could not locate Instagram video stream"
+  }
+}

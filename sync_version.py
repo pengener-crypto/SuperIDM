@@ -81,7 +81,7 @@ def _sync_rules(version: str, build_date: str | None = None):
         ),
         (
             "extension/popup.html",
-            [(r"(<span>SuperIDM v)\d+\.\d+\.\d+(</span>)", rf"\g<1>{version}\g<2>")],
+            [(r"(<span[^>]*>SuperIDM v)\d+\.\d+\.\d+(</span>)", rf"\g<1>{version}\g<2>")],
         ),
         (
             "package-lock.json",

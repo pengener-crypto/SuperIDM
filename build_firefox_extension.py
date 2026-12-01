@@ -71,6 +71,14 @@ def build_firefox_package():
                 if os.path.isfile(icon_path):
                     z.write(icon_path, f"icons/{icon_name}")
 
+        locales_dir = os.path.join(SRC_EXT, "_locales")
+        if os.path.isdir(locales_dir):
+            for root, _dirs, files in os.walk(locales_dir):
+                for fname in files:
+                    full = os.path.join(root, fname)
+                    rel = os.path.relpath(full, SRC_EXT).replace(os.sep, "/")
+                    z.write(full, rel)
+
     print(f"Successfully created Firefox package: {DIST_FIREFOX_ZIP} ({os.path.getsize(DIST_FIREFOX_ZIP)} bytes)")
 
     if os.path.isdir(DESKTOP_DIR):

@@ -1,0 +1,203 @@
+{
+  "extName": {
+    "message": "SuperIDM — 多线程下载加速器"
+  },
+  "extDesc": {
+    "message": "智能接管浏览器下载、嗅探流媒体视频，并通过 SuperIDM 桌面引擎高速下载。"
+  },
+  "statusConnecting": {
+    "message": "正在连接..."
+  },
+  "statusConnected": {
+    "message": "已连接"
+  },
+  "statusOffline": {
+    "message": "未连接"
+  },
+  "statusRefreshTitle": {
+    "message": "点击刷新连接状态"
+  },
+  "footerChecking": {
+    "message": "正在检测引擎..."
+  },
+  "footerReady": {
+    "message": "引擎已就绪"
+  },
+  "footerOpenApp": {
+    "message": "请打开 SuperIDM"
+  },
+  "footerRateBtn": {
+    "message": "评分"
+  },
+  "footerRateTitle": {
+    "message": "在商店为 SuperIDM 评分"
+  },
+  "offlineTitle": {
+    "message": "需要 SuperIDM 桌面应用"
+  },
+  "offlineDesc": {
+    "message": "启动 SuperIDM 或在 Windows 免费安装，享 32 线程加速与 4K 视频下载。"
+  },
+  "offlineBtnStore": {
+    "message": "前往 Microsoft Store 获取"
+  },
+  "offlineBtnDirect": {
+    "message": "直接下载 EXE"
+  },
+  "offlineBtnRetry": {
+    "message": "重试"
+  },
+  "offlineBtnChecking": {
+    "message": "检测中..."
+  },
+  "permTitle": {
+    "message": "需要网站访问权限"
+  },
+  "permDesc": {
+    "message": "允许 SuperIDM 在您访问的网站上检测视频和下载链接。"
+  },
+  "permBtnGrant": {
+    "message": "授予访问权限"
+  },
+  "tabQuick": {
+    "message": "快速下载"
+  },
+  "tabCapture": {
+    "message": "接管与快捷键"
+  },
+  "tabRules": {
+    "message": "文件类型"
+  },
+  "lblQuickDownload": {
+    "message": "快速下载"
+  },
+  "phPasteUrl": {
+    "message": "在此粘贴下载链接..."
+  },
+  "titleSendToApp": {
+    "message": "发送到 SuperIDM"
+  },
+  "lblDetectedMedia": {
+    "message": "检测到的媒体流"
+  },
+  "mediaEmpty": {
+    "message": "当前标签页未检测到媒体"
+  },
+  "mediaStreamLabel": {
+    "message": "流媒体 (HLS/DASH)"
+  },
+  "btnDlShort": {
+    "message": "下载"
+  },
+  "lblCaptureSettings": {
+    "message": "接管设置"
+  },
+  "lblClickIntercept": {
+    "message": "即时点击接管"
+  },
+  "titleClickIntercept": {
+    "message": "点击网页下载链接时立即接管"
+  },
+  "lblCatchBrowser": {
+    "message": "接管浏览器下载"
+  },
+  "titleCatchBrowser": {
+    "message": "接管浏览器原生下载与动态跳转链接"
+  },
+  "lblShowGrabber": {
+    "message": "显示视频悬浮按钮"
+  },
+  "titleShowGrabber": {
+    "message": "在视频播放器上方显示一键下载按钮"
+  },
+  "lblSniffMedia": {
+    "message": "嗅探流媒体视频"
+  },
+  "titleSniffMedia": {
+    "message": "自动识别 HLS、DASH 等流媒体播放列表"
+  },
+  "lblHotkeys": {
+    "message": "快捷键"
+  },
+  "hotkeyAltDesc": {
+    "message": "跳过 SuperIDM 并使用浏览器下载"
+  },
+  "hotkeyForceDesc": {
+    "message": "强制使用 SuperIDM 下载任意链接"
+  },
+  "lblFileTypes": {
+    "message": "需要接管的文件后缀"
+  },
+  "btnDefault": {
+    "message": "恢复默认"
+  },
+  "titleResetExts": {
+    "message": "恢复为默认下载后缀列表"
+  },
+  "lblExcludedSites": {
+    "message": "排除网站（不接管）"
+  },
+  "lblMinFileSize": {
+    "message": "最小接管体积 (MB)"
+  },
+  "lblSecurityToken": {
+    "message": "安全令牌"
+  },
+  "titleSecurityToken": {
+    "message": "与桌面引擎同步的安全令牌"
+  },
+  "phAutoToken": {
+    "message": "自动同步..."
+  },
+  "btnSaveSettings": {
+    "message": "保存设置"
+  },
+  "btnSaved": {
+    "message": "已保存！"
+  },
+  "msgSentToApp": {
+    "message": "已发送到 SuperIDM！"
+  },
+  "msgOnlyHttp": {
+    "message": "仅支持 HTTP/HTTPS 链接"
+  },
+  "msgNotRunning": {
+    "message": "SuperIDM 未运行"
+  },
+  "ctxDownloadLink": {
+    "message": "使用 SuperIDM 下载"
+  },
+  "ctxDownloadAll": {
+    "message": "使用 SuperIDM 下载页面全部链接"
+  },
+  "notifDesktopOffline": {
+    "message": "桌面应用未运行，请先启动 SuperIDM。"
+  },
+  "notifDomainExcluded": {
+    "message": "当前网站在排除列表中。"
+  },
+  "notifNoLinks": {
+    "message": "当前页面未找到可下载链接。"
+  },
+  "notifReadError": {
+    "message": "无法读取当前页面链接。"
+  },
+  "notifLinksSent": {
+    "message": "已将链接发送到 SuperIDM。"
+  },
+  "btnFloatingDownload": {
+    "message": "下载"
+  },
+  "btnFloatingAudio": {
+    "message": "下载音频"
+  },
+  "toastStarting": {
+    "message": "正在 SuperIDM 中启动下载..."
+  },
+  "toastExtError": {
+    "message": "SuperIDM 扩展出错"
+  },
+  "toastNoInstagram": {
+    "message": "无法定位 Instagram 视频流"
+  }
+}

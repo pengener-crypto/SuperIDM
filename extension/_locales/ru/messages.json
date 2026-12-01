@@ -1,0 +1,203 @@
+{
+  "extName": {
+    "message": "SuperIDM — Ускоритель загрузок"
+  },
+  "extDesc": {
+    "message": "Перехватывайте загрузки, сохраняйте потоковое видео и ускоряйте скачивание с SuperIDM."
+  },
+  "statusConnecting": {
+    "message": "Подключение..."
+  },
+  "statusConnected": {
+    "message": "Подключено"
+  },
+  "statusOffline": {
+    "message": "Не в сети"
+  },
+  "statusRefreshTitle": {
+    "message": "Нажмите для обновления подключения"
+  },
+  "footerChecking": {
+    "message": "Проверка..."
+  },
+  "footerReady": {
+    "message": "Движок готов"
+  },
+  "footerOpenApp": {
+    "message": "Откройте SuperIDM"
+  },
+  "footerRateBtn": {
+    "message": "Оценить"
+  },
+  "footerRateTitle": {
+    "message": "Оценить SuperIDM в магазине"
+  },
+  "offlineTitle": {
+    "message": "Требуется приложение SuperIDM"
+  },
+  "offlineDesc": {
+    "message": "Запустите SuperIDM или установите бесплатно для Windows для 32-поточных и 4K загрузок."
+  },
+  "offlineBtnStore": {
+    "message": "Скачать в Microsoft Store"
+  },
+  "offlineBtnDirect": {
+    "message": "Прямой EXE"
+  },
+  "offlineBtnRetry": {
+    "message": "Повторить"
+  },
+  "offlineBtnChecking": {
+    "message": "Проверка..."
+  },
+  "permTitle": {
+    "message": "Требуется доступ к сайтам"
+  },
+  "permDesc": {
+    "message": "Разрешите SuperIDM обнаруживать видео и загрузки на посещаемых сайтах."
+  },
+  "permBtnGrant": {
+    "message": "Разрешить доступ"
+  },
+  "tabQuick": {
+    "message": "Быстро"
+  },
+  "tabCapture": {
+    "message": "Перехват"
+  },
+  "tabRules": {
+    "message": "Форматы"
+  },
+  "lblQuickDownload": {
+    "message": "Быстрая загрузка"
+  },
+  "phPasteUrl": {
+    "message": "Вставьте ссылку сюда..."
+  },
+  "titleSendToApp": {
+    "message": "Отправить в SuperIDM"
+  },
+  "lblDetectedMedia": {
+    "message": "Найденные медиапотоки"
+  },
+  "mediaEmpty": {
+    "message": "На этой вкладке медиа не найдено"
+  },
+  "mediaStreamLabel": {
+    "message": "Поток (HLS/DASH)"
+  },
+  "btnDlShort": {
+    "message": "Скачать"
+  },
+  "lblCaptureSettings": {
+    "message": "Настройки перехвата"
+  },
+  "lblClickIntercept": {
+    "message": "Мгновенный перехват кликов"
+  },
+  "titleClickIntercept": {
+    "message": "Перехватывать ссылки сразу при нажатии"
+  },
+  "lblCatchBrowser": {
+    "message": "Перехват загрузок браузера"
+  },
+  "titleCatchBrowser": {
+    "message": "Перехватывать загрузки браузера и динамические ссылки"
+  },
+  "lblShowGrabber": {
+    "message": "Кнопка скачивания видео"
+  },
+  "titleShowGrabber": {
+    "message": "Показывать плавающую кнопку над видеоплеерами"
+  },
+  "lblSniffMedia": {
+    "message": "Поиск медиапотоков"
+  },
+  "titleSniffMedia": {
+    "message": "Обнаруживать потоки HLS, DASH и плейлисты"
+  },
+  "lblHotkeys": {
+    "message": "Горячие клавиши"
+  },
+  "hotkeyAltDesc": {
+    "message": "Пропустить SuperIDM и скачать браузером"
+  },
+  "hotkeyForceDesc": {
+    "message": "Принудительно скачать через SuperIDM"
+  },
+  "lblFileTypes": {
+    "message": "Типы файлов для перехвата"
+  },
+  "btnDefault": {
+    "message": "Сброс"
+  },
+  "titleResetExts": {
+    "message": "Сбросить к стандартным расширениям"
+  },
+  "lblExcludedSites": {
+    "message": "Исключённые сайты"
+  },
+  "lblMinFileSize": {
+    "message": "Мин. размер (МБ)"
+  },
+  "lblSecurityToken": {
+    "message": "Токен безопасности"
+  },
+  "titleSecurityToken": {
+    "message": "Токен синхронизации с приложением"
+  },
+  "phAutoToken": {
+    "message": "Автосинхронизация..."
+  },
+  "btnSaveSettings": {
+    "message": "Сохранить"
+  },
+  "btnSaved": {
+    "message": "Сохранено!"
+  },
+  "msgSentToApp": {
+    "message": "Отправлено в SuperIDM!"
+  },
+  "msgOnlyHttp": {
+    "message": "Только HTTP/HTTPS ссылки"
+  },
+  "msgNotRunning": {
+    "message": "SuperIDM не запущен"
+  },
+  "ctxDownloadLink": {
+    "message": "Скачать через SuperIDM"
+  },
+  "ctxDownloadAll": {
+    "message": "Скачать все ссылки через SuperIDM"
+  },
+  "notifDesktopOffline": {
+    "message": "Приложение не запущено. Сначала откройте SuperIDM."
+  },
+  "notifDomainExcluded": {
+    "message": "Этот сайт находится в списке исключений."
+  },
+  "notifNoLinks": {
+    "message": "На странице не найдено ссылок для скачивания."
+  },
+  "notifReadError": {
+    "message": "Не удалось прочитать ссылки на этой странице."
+  },
+  "notifLinksSent": {
+    "message": "Ссылки отправлены в SuperIDM."
+  },
+  "btnFloatingDownload": {
+    "message": "Скачать"
+  },
+  "btnFloatingAudio": {
+    "message": "Скачать аудио"
+  },
+  "toastStarting": {
+    "message": "Запуск загрузки в SuperIDM..."
+  },
+  "toastExtError": {
+    "message": "Ошибка расширения SuperIDM"
+  },
+  "toastNoInstagram": {
+    "message": "Не удалось найти видеопоток Instagram"
+  }
+}

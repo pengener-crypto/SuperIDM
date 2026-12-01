@@ -17,6 +17,19 @@ const ICON_32: &[u8] = include_bytes!("../../../extension/icons/icon32.png");
 const ICON_48: &[u8] = include_bytes!("../../../extension/icons/icon48.png");
 const ICON_128: &[u8] = include_bytes!("../../../extension/icons/icon128.png");
 
+/// Embedded WebExtension `_locales/*/messages.json` bundles (required when `default_locale` is set in manifest.json)
+const EXT_LOCALES: &[(&str, &str)] = &[
+    ("en", include_str!("../../../extension/_locales/en/messages.json")),
+    ("ar", include_str!("../../../extension/_locales/ar/messages.json")),
+    ("es", include_str!("../../../extension/_locales/es/messages.json")),
+    ("pt_BR", include_str!("../../../extension/_locales/pt_BR/messages.json")),
+    ("fr", include_str!("../../../extension/_locales/fr/messages.json")),
+    ("de", include_str!("../../../extension/_locales/de/messages.json")),
+    ("tr", include_str!("../../../extension/_locales/tr/messages.json")),
+    ("ru", include_str!("../../../extension/_locales/ru/messages.json")),
+    ("zh_CN", include_str!("../../../extension/_locales/zh_CN/messages.json")),
+];
+
 /// Get the persistent directory where the embedded extension resides.
 pub fn get_embedded_extension_dir() -> PathBuf {
     if let Some(app_data) = dirs::data_dir() {
@@ -58,6 +71,14 @@ pub fn extract_and_sync_extension(rpc_token: &str) -> Result<PathBuf, String> {
     std::fs::write(icons_dir.join("icon32.png"), ICON_32).map_err(|e| e.to_string())?;
     std::fs::write(icons_dir.join("icon48.png"), ICON_48).map_err(|e| e.to_string())?;
     std::fs::write(icons_dir.join("icon128.png"), ICON_128).map_err(|e| e.to_string())?;
+
+    // Write _locales/*/messages.json (mandatory for Chromium/Firefox when default_locale is declared)
+    let locales_root = ext_dir.join("_locales");
+    for (lang, json_body) in EXT_LOCALES {
+        let lang_dir = locales_root.join(lang);
+        std::fs::create_dir_all(&lang_dir).map_err(|e| e.to_string())?;
+        std::fs::write(lang_dir.join("messages.json"), json_body).map_err(|e| e.to_string())?;
+    }
 
     // Write synced RPC token
     let token_json = serde_json::json!({ "token": rpc_token });
@@ -230,4 +251,35 @@ pub fn launch_browser_extension_page(browser: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_embedded_extension_locales_are_valid_and_complete() {
+        let manifest: serde_json::Value = serde_json::from_str(EXT_MANIFEST).expect("valid manifest.json");
+        assert_eq!(manifest.get("default_locale").and_then(|v| v.as_str()), Some("en"));
+        assert!(EXT_LOCALES.len() >= 9, "Expected at least 9 embedded locales");
+
+        let en_json = EXT_LOCALES
+            .iter()
+            .find(|(code, _)| *code == "en")
+            .map(|(_, body)| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(body).unwrap())
+            .expect("en locale must exist");
+
+        for (lang, body) in EXT_LOCALES {
+            let parsed = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(body)
+                .unwrap_or_else(|e| panic!("Invalid JSON in locale {}: {}", lang, e));
+            for key in en_json.keys() {
+                let msg = parsed
+                    .get(key)
+                    .and_then(|v| v.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("");
+                assert!(!msg.trim().is_empty(), "Missing or empty key '{}' in locale '{}'", key, lang);
+            }
+        }
+    }
 }

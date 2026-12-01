@@ -155,6 +155,28 @@ def main() -> int:
             for asset in cs.get("js", []) + cs.get("css", []):
                 if not os.path.exists(os.path.join(BASE_DIR, "extension", asset)):
                     errors.append(f"MISSING extension asset referenced in manifest.json: {asset}")
+        def_loc = man.get("default_locale")
+        if def_loc:
+            locales_root = os.path.join(BASE_DIR, "extension", "_locales")
+            def_path = os.path.join(locales_root, def_loc, "messages.json")
+            if not os.path.isfile(def_path):
+                errors.append(f"MISSING default_locale file: extension/_locales/{def_loc}/messages.json")
+            else:
+                with open(def_path, "r", encoding="utf-8") as df:
+                    base_keys = set(json.load(df).keys())
+                locale_dirs = sorted(d for d in os.listdir(locales_root) if os.path.isdir(os.path.join(locales_root, d)))
+                for loc in locale_dirs:
+                    lp = os.path.join(locales_root, loc, "messages.json")
+                    if not os.path.isfile(lp):
+                        errors.append(f"MISSING locale file: extension/_locales/{loc}/messages.json")
+                        continue
+                    with open(lp, "r", encoding="utf-8") as lf:
+                        loc_data = json.load(lf)
+                    missing_k = base_keys - set(loc_data.keys())
+                    if missing_k:
+                        errors.append(f"Locale {loc} missing keys: {sorted(missing_k)}")
+                if not any("Locale " in e or "default_locale" in e for e in errors):
+                    print(f"Extension _locales check OK ({len(locale_dirs)} locales, {len(base_keys)} keys each).")
     except Exception as ex:
         errors.append(f"Invalid extension/manifest.json: {ex}")
 

@@ -1017,11 +1017,80 @@ mod tests {
         assert!(!validate_consistency(&meta, &probe));
     }
 
+    /// Spawn a real local HTTP/1.1 Range-capable server on `127.0.0.1:0` serving `payload`.
+    async fn spawn_local_range_server(payload: Arc<Vec<u8>>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let data = payload.clone();
+                tokio::spawn(async move {
+                    let mut req_buf = vec![0u8; 4096];
+                    let Ok(n) = sock.read(&mut req_buf).await else { return };
+                    if n == 0 { return; }
+                    let req = String::from_utf8_lossy(&req_buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let is_head = first_line.starts_with("HEAD ");
+                    let range_hdr = req.lines().find_map(|l| {
+                        let low = l.to_ascii_lowercase();
+                        if low.starts_with("range:") {
+                            Some(l[6..].trim().to_string())
+                        } else {
+                            None
+                        }
+                    });
+                    let total = data.len();
+                    if let Some(rh) = range_hdr {
+                        if let Some(spec) = rh.strip_prefix("bytes=") {
+                            let mut parts = spec.splitn(2, '-');
+                            let start: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                            let end: usize = parts
+                                .next()
+                                .and_then(|s| if s.is_empty() { None } else { s.parse().ok() })
+                                .unwrap_or(total - 1)
+                                .min(total - 1);
+                            let slice = &data[start..=end];
+                            let hdr = format!(
+                                "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nETag: \"local-test-v1\"\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                start, end, total, slice.len()
+                            );
+                            let _ = sock.write_all(hdr.as_bytes()).await;
+                            if !is_head {
+                                // Stream in 64 KB frames so work-stealing triggers cleanly mid-stream
+                                for chunk in slice.chunks(64 * 1024) {
+                                    if sock.write_all(chunk).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            let _ = sock.shutdown().await;
+                            return;
+                        }
+                    }
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nETag: \"local-test-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        total
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    if !is_head {
+                        let _ = sock.write_all(&data).await;
+                    }
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        format!("http://{}/test.bin", addr)
+    }
+
     #[tokio::test]
     async fn test_real_download_chunk() {
-        let client = Client::builder().build().unwrap();
-        let probe = probe_url(&client, "https://proof.ovh.net/files/10Mb.dat").await.unwrap();
-        assert_eq!(probe.content_length, 10485760);
+        let payload = Arc::new((0..(2 * 1024 * 1024)).map(|i| ((i * 31 + 17) & 0xFF) as u8).collect::<Vec<u8>>());
+        let url = spawn_local_range_server(payload.clone()).await;
+        let client = Client::builder().no_proxy().build().unwrap();
+        let probe = probe_url(&client, &url).await.unwrap();
+        assert_eq!(probe.content_length, payload.len() as u64);
         assert!(probe.supports_range);
     }
 
@@ -1029,9 +1098,9 @@ mod tests {
     #[tokio::test]
     async fn test_work_steal_integrity() {
         use crate::engine::chunker;
-        let url = "https://proof.ovh.net/files/10Mb.dat".to_string();
-        let client = Client::builder().build().unwrap();
-        let expected = client.get(&url).send().await.unwrap().bytes().await.unwrap();
+        let expected = Arc::new((0..(4 * 1024 * 1024)).map(|i| ((i * 131 + (i >> 8) * 17) & 0xFF) as u8).collect::<Vec<u8>>());
+        let url = spawn_local_range_server(expected.clone()).await;
+        let client = Client::builder().no_proxy().build().unwrap();
         let total = expected.len() as u64;
 
         let dir = tempfile::TempDir::new().unwrap();
@@ -1040,7 +1109,7 @@ mod tests {
 
         let mut chunks = chunker::calculate_chunks(total, 2);
         // Throttle so chunks are still streaming when the steal happens.
-        let throttler = BandwidthThrottler::new(3 * 1024 * 1024);
+        let throttler = BandwidthThrottler::new(2 * 1024 * 1024);
         let (tx, mut rx) = mpsc::channel::<WorkerEvent>(4096);
         let (_cancel_tx, cancel_rx) = watch::channel(false);
         let limits: ChunkLimitMap = Arc::new(parking_lot::RwLock::new(HashMap::new()));
@@ -1061,7 +1130,7 @@ mod tests {
                 WorkerEvent::Progress { chunk_index, new_offset, .. } => {
                     if chunk_index < chunks.len() { chunks[chunk_index].current_byte = new_offset; }
                     // Steal once the donor has made real progress (mirrors run_coordinator).
-                    if !stolen && chunks[1].current_byte > chunks[1].start_byte + 512 * 1024 {
+                    if !stolen && chunks[1].current_byte > chunks[1].start_byte + 256 * 1024 {
                         if let Some((donor, nc)) = chunker::steal_work(&mut chunks) {
                             limits.read().get(&donor).unwrap()
                                 .store(chunks[donor].end_byte, Ordering::SeqCst);

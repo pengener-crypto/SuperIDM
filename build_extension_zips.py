@@ -81,7 +81,10 @@ def main():
                     mf.write(chromium_manifest_str)
             else:
                 shutil.copy2(os.path.join(SRC_EXT, name), os.path.join(UNPACKED_COPY, name))
-        print(f"Refreshed unpacked extension copy: {UNPACKED_COPY} (rpc_token.json left untouched)")
+        src_locales = os.path.join(SRC_EXT, "_locales")
+        if os.path.isdir(src_locales):
+            shutil.copytree(src_locales, os.path.join(UNPACKED_COPY, "_locales"), dirs_exist_ok=True)
+        print(f"Refreshed unpacked extension copy: {UNPACKED_COPY} (including _locales; rpc_token.json left untouched)")
 
 
 if __name__ == "__main__":
