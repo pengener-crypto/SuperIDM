@@ -65,6 +65,28 @@ function applyPopupI18n() {
 }
 applyPopupI18n();
 
+function applyPopupTheme(theme) {
+  const isLight = theme === 'light';
+  document.documentElement.classList.toggle('light', isLight);
+  const moon = $('#themeIconMoon');
+  const sun = $('#themeIconSun');
+  if (moon) moon.style.display = isLight ? 'none' : '';
+  if (sun) sun.style.display = isLight ? '' : 'none';
+}
+
+const btnThemeToggle = $('#btnThemeToggle');
+if (btnThemeToggle) {
+  btnThemeToggle.addEventListener('click', () => {
+    const nextTheme = document.documentElement.classList.contains('light') ? 'dark' : 'light';
+    applyPopupTheme(nextTheme);
+    chrome.runtime.sendMessage({
+      type: 'update_settings',
+      settings: { theme: nextTheme },
+      rulesEdited: true
+    });
+  });
+}
+
 // ═══════ Tab Switching ═══════
 $$('.popup-tab').forEach(tabBtn => {
   tabBtn.addEventListener('click', () => {
@@ -180,6 +202,9 @@ checkHostPermissions();
 
 function loadSettings(settings) {
   if (!settings) return;
+  if (settings.theme === 'light' || settings.theme === 'dark') {
+    applyPopupTheme(settings.theme);
+  }
   if ($('#togClickIntercept')) $('#togClickIntercept').checked = settings.interceptClicks !== false;
   if ($('#togIntercept')) $('#togIntercept').checked = settings.interceptDownloads !== false;
   if ($('#togGrabber')) $('#togGrabber').checked = settings.showVideoGrabber !== false;
@@ -448,7 +473,16 @@ function renderMedia(mediaList) {
 }
 
 // ═══════ Init ═══════
-chrome.runtime.sendMessage({ type: 'get_status' }, (resp) => {
+// Hydrate saved theme immediately from local storage (zero flash before RPC sync)
+try {
+  chrome.storage.local.get('superidm_settings', (data) => {
+    if (!chrome.runtime.lastError && data && data.superidm_settings && data.superidm_settings.theme) {
+      applyPopupTheme(data.superidm_settings.theme);
+    }
+  });
+} catch (e) {}
+
+chrome.runtime.sendMessage({ type: 'get_status', syncRules: true }, (resp) => {
   if (chrome.runtime.lastError || !resp) {
     updateStatus(false);
     return;

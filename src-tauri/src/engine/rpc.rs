@@ -579,13 +579,14 @@ async fn handle_http_request(
         );
     }
 
-    // GET /api/rules — Return desktop-configured browser extension capture rules (authenticated)
+    // GET /api/rules — Return desktop-configured browser extension capture rules & active UI theme (authenticated)
     if method == "GET" && path == "/api/rules" {
-        let (exts, excl, updated_at) = {
+        let (exts, excl, theme, updated_at) = {
             let mgr = manager.read();
             (
                 mgr.browser_file_extensions.clone(),
                 mgr.browser_excluded_domains.clone(),
+                mgr.ui_theme.clone(),
                 mgr.browser_rules_updated_at,
             )
         };
@@ -593,6 +594,7 @@ async fn handle_http_request(
             "status": "ok",
             "file_extensions": exts,
             "excluded_domains": excl,
+            "theme": theme,
             "updated_at": updated_at,
         })
         .to_string();
@@ -602,7 +604,7 @@ async fn handle_http_request(
         );
     }
 
-    // POST /api/rules — Allow authenticated browser extension popup to sync rule edits back to Desktop
+    // POST /api/rules — Allow authenticated browser extension popup to sync rule & theme edits back to Desktop
     if method == "POST" && path == "/api/rules" {
         if let Some(params) = body_json {
             let exts = params
@@ -615,6 +617,11 @@ async fn handle_http_request(
                 .or_else(|| params.get("excludedDomains"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string());
+            let theme = params
+                .get("theme")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| s == "dark" || s == "light");
             let incoming_ts = params
                 .get("updated_at")
                 .or_else(|| params.get("updatedAt"))
@@ -629,12 +636,16 @@ async fn handle_http_request(
                 if let Some(x) = excl {
                     mgr.browser_excluded_domains = x;
                 }
+                if let Some(th) = theme {
+                    mgr.ui_theme = th;
+                }
                 mgr.browser_rules_updated_at = incoming_ts;
             }
             let b = serde_json::json!({
                 "status": "ok",
                 "file_extensions": mgr.browser_file_extensions,
                 "excluded_domains": mgr.browser_excluded_domains,
+                "theme": mgr.ui_theme,
                 "updated_at": mgr.browser_rules_updated_at,
             })
             .to_string();
@@ -870,7 +881,7 @@ mod tests {
         let ping_resp = handle_http_request(ping_qs, &mgr, secret, dummy_peer()).await;
         assert!(ping_resp.starts_with("HTTP/1.1 200 OK"), "Expected 200 on /api/ping?t=123, got: {}", ping_resp);
 
-        let post_body = r#"{"file_extensions":"MKV ZIP","excluded_domains":"bank.com","updated_at":1888888888000}"#;
+        let post_body = r#"{"file_extensions":"MKV ZIP","excluded_domains":"bank.com","theme":"light","updated_at":1888888888000}"#;
         let post_req = format!(
             "POST /api/rules HTTP/1.1\r\nHost: 127.0.0.1:6801\r\nX-SuperIDM-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             secret, post_body.len(), post_body
@@ -879,6 +890,7 @@ mod tests {
         assert!(post_resp.starts_with("HTTP/1.1 200 OK"), "Expected 200 on POST /api/rules, got: {}", post_resp);
         assert_eq!(mgr.read().browser_file_extensions, "MKV ZIP");
         assert_eq!(mgr.read().browser_excluded_domains, "bank.com");
+        assert_eq!(mgr.read().ui_theme, "light");
     }
 
     #[tokio::test]

@@ -27,7 +27,7 @@ html:not(.dark) .hdr-divider{background:#cbd5e1!important}
 .progress-pulse{animation:pulse-op 2s cubic-bezier(.4,0,.6,1) infinite}
 @keyframes pulse-op{0%,100%{opacity:1}50%{opacity:.35}}
 .mini-graph{background:linear-gradient(to top,rgba(0,245,255,.12) 0%,transparent 100%);border-bottom:1px solid #00f5ff}
-.glass-panel{background:rgba(45,48,62,.93);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.08)}
+.glass-panel{background:rgba(30,32,36,.96);backdrop-filter:blur(14px);border:1px solid #3a494a}
 .input-glow:focus-within{border-color:#00f5ff!important;box-shadow:0 0 0 1px #00f5ff}
 ::-webkit-scrollbar{width:6px}
 ::-webkit-scrollbar-track{background:#1a1c20}
@@ -244,20 +244,35 @@ html:not(.dark) .log-e.success { color: #15803d !important; font-weight: 600 !im
 html:not(.dark) .log-e.warn { color: #b45309 !important; font-weight: 600 !important; }
 html:not(.dark) .log-e.error { color: #b91c1c !important; font-weight: 600 !important; }
 
-/* Scrollbars */
+/* Store Review Banner in Light Mode */
+html:not(.dark) #storeReviewBanner {
+  background: #fffbeb !important;
+  border-color: #fcd34d !important;
+}
+
+/* Unified Scrollbars (Obsidian Dark & Slate Light) */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.6);
+  background: #1a1c20;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(6, 182, 212, 0.45);
-  border-radius: 4px;
+  background: #333539;
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(6, 182, 212, 0.75);
+  background: #3a494a;
+}
+html:not(.dark) ::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+html:not(.dark) ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+}
+html:not(.dark) ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
 }
 
 html:not(.dark) ::-webkit-scrollbar-track { background: #f1f5f9 !important; }
@@ -5436,10 +5451,10 @@ async function processQueue() {
   }
 }
 
-// ════════ THEME TOGGLE ════════
-function toggleTheme() {
-  const isAr = curLang === 'ar';
-  const isDark = document.documentElement.classList.toggle('dark');
+// ════════ THEME TOGGLE (UNIFIED WITH BROWSER EXTENSION) ════════
+function applyDesktopTheme(themeName, showToast) {
+  const isDark = themeName !== 'light';
+  document.documentElement.classList.toggle('dark', isDark);
   const ico = document.getElementById('themeIco');
   if (ico) ico.textContent = isDark ? 'dark_mode' : 'light_mode';
   const tog = document.getElementById('themeTogSet');
@@ -5447,7 +5462,24 @@ function toggleTheme() {
   try {
     localStorage.setItem('superidm_theme', isDark ? 'dark' : 'light');
   } catch (e) {}
-  showT('info', isAr ? 'تغيير المظهر' : 'Theme Changed', isDark ? (isAr ? 'تم تفعيل الوضع الليلي' : 'Dark mode enabled') : (isAr ? 'تم تفعيل الوضع النهاري' : 'Light mode enabled'));
+  if (showToast) {
+    const isAr = curLang === 'ar';
+    showT('info', isAr ? 'تغيير المظهر' : 'Theme Changed', isDark ? (isAr ? 'تم تفعيل الوضع الليلي' : 'Dark mode enabled') : (isAr ? 'تم تفعيل الوضع النهاري' : 'Light mode enabled'));
+  }
+}
+
+function toggleTheme() {
+  const nextTheme = document.documentElement.classList.contains('dark') ? 'light' : 'dark';
+  applyDesktopTheme(nextTheme, true);
+  const ts = Date.now();
+  try { localStorage.setItem('superidm_rules_updated_at', String(ts)); } catch (e) {}
+  if (hasTauriIPC()) {
+    tauriCall('set_browser_rules', {
+      theme: nextTheme,
+      updatedAt: ts,
+      updated_at: ts
+    }).catch(() => {});
+  }
 }
 
 // ════════ LOCALIZATION (I18N) & ARABIC RTL ════════
@@ -6993,21 +7025,24 @@ function initTauriState() {
         tauriCall('set_global_throttle', { limitBytesPerSec: limitBps, limit_bytes_per_sec: limitBps }).catch(() => {});
       }
 
-      // Push previously saved desktop browser capture rules with their original timestamp
+      // Push previously saved desktop browser capture rules & active theme to Rust RPC state
       try {
         const savedRulesTs = parseInt(localStorage.getItem('superidm_rules_updated_at') || '0');
+        const activeTheme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+        const payload = {
+          theme: activeTheme,
+          updatedAt: savedRulesTs > 0 ? savedRulesTs : Date.now(),
+          updated_at: savedRulesTs > 0 ? savedRulesTs : Date.now()
+        };
         if (savedRulesTs > 0) {
           const exts = localStorage.getItem('superidm_file_extensions') || DEFAULT_BROWSER_EXTS;
           const excl = localStorage.getItem('superidm_excluded_domains') || '';
-          tauriCall('set_browser_rules', {
-            fileExtensions: exts,
-            file_extensions: exts,
-            excludedDomains: excl,
-            excluded_domains: excl,
-            updatedAt: savedRulesTs,
-            updated_at: savedRulesTs
-          }).catch(() => {});
+          payload.fileExtensions = exts;
+          payload.file_extensions = exts;
+          payload.excludedDomains = excl;
+          payload.excluded_domains = excl;
         }
+        tauriCall('set_browser_rules', payload).catch(() => {});
       } catch (e) {}
 
       tauriCall('get_app_version').then(ver => {
@@ -7317,6 +7352,12 @@ async function syncBrowserRulesFromBackend() {
       }
       if (typeof res.excluded_domains === 'string') {
         localStorage.setItem('superidm_excluded_domains', res.excluded_domains.trim());
+      }
+      if (res.theme === 'dark' || res.theme === 'light') {
+        const curTheme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+        if (res.theme !== curTheme) {
+          applyDesktopTheme(res.theme, false);
+        }
       }
       localStorage.setItem('superidm_rules_updated_at', String(remoteTs));
       loadBrowserRules();

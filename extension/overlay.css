@@ -1,8 +1,9 @@
 /* ═══════════════════════════════════════════════════════════════
-   SuperIDM Browser Extension — Clean Cyan Pill Floating Button
+   SuperIDM Browser Extension — Unified Obsidian & Light Overlay
+   Matches SuperIDM Desktop (Obsidian Matte Dark / Crisp Light)
    ═══════════════════════════════════════════════════════════════ */
 
-/* ───── Floating Clean Pill Badge ───── */
+/* ───── Floating Video Grabber Badge (Dark — Default) ───── */
 .superidm-video-badge {
   position: absolute !important;
   top: 14px !important;
@@ -12,24 +13,24 @@
   align-items: center !important;
   justify-content: center !important;
   gap: 7px !important;
-  padding: 6px 14px !important;
+  padding: 6px 12px !important;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
-  font-size: 13.5px !important;
-  font-weight: 700 !important;
-  color: #ffffff !important;
-  letter-spacing: 0.3px !important;
-  background: #090e17 !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  color: #e2e2e8 !important;
+  letter-spacing: 0.1px !important;
+  background: rgba(17, 19, 23, 0.92) !important;
   backdrop-filter: blur(12px) !important;
   -webkit-backdrop-filter: blur(12px) !important;
-  border-radius: 20px !important;
+  border-radius: 6px !important;
   cursor: pointer !important;
   pointer-events: auto !important;
-  transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) !important;
+  transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) !important;
   user-select: none !important;
   line-height: 1 !important;
-  opacity: 0.28 !important;
-  border: 1px solid rgba(0, 245, 255, 0.4) !important;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5) !important;
+  opacity: 0.34 !important;
+  border: 1px solid #3a494a !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45) !important;
 }
 
 .superidm-video-badge.superidm-hidden {
@@ -40,15 +41,29 @@
 .superidm-video-badge:hover,
 .superidm-video-badge.superidm-menu-open {
   opacity: 1 !important;
-  border: 1.5px solid #00f5ff !important;
-  transform: scale(1.04) !important;
-  box-shadow: 
-    0 0 14px rgba(0, 245, 255, 0.6),
-    0 6px 20px rgba(0, 0, 0, 0.8) !important;
+  background: #1a1c20 !important;
+  border-color: #00f5ff !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(0, 245, 255, 0.25) !important;
 }
 
 .superidm-video-badge:active {
   transform: scale(0.97) !important;
+}
+
+/* ───── Light Mode Video Grabber Badge ───── */
+.superidm-video-badge.superidm-theme-light {
+  color: #0f172a !important;
+  background: rgba(255, 255, 255, 0.95) !important;
+  border: 1px solid #cbd5e1 !important;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.16) !important;
+}
+
+.superidm-video-badge.superidm-theme-light:hover,
+.superidm-video-badge.superidm-theme-light.superidm-menu-open {
+  background: #ffffff !important;
+  border-color: #0284c7 !important;
+  box-shadow: 0 8px 20px rgba(2, 132, 199, 0.18), 0 0 0 1px rgba(2, 132, 199, 0.2) !important;
 }
 
 /* ───── YouTube Positioning ───── */
@@ -57,20 +72,34 @@
   right: 14px !important;
 }
 
-/* ───── Clean Cyan Download Arrow Icon ───── */
+/* ───── Download Arrow Icon ───── */
 .superidm-icon-svg {
-  width: 16px !important;
-  height: 16px !important;
+  width: 15px !important;
+  height: 15px !important;
   flex-shrink: 0 !important;
-  filter: drop-shadow(0 0 4px rgba(0, 245, 255, 0.7)) !important;
+  color: #00f5ff !important;
+}
+
+.superidm-theme-light .superidm-icon-svg {
+  color: #0284c7 !important;
+}
+
+.superidm-theme-light .superidm-icon-svg path,
+.superidm-theme-light .superidm-icon-svg polyline,
+.superidm-theme-light .superidm-icon-svg line {
+  stroke: #0284c7 !important;
 }
 
 /* ───── Text Label ───── */
 .superidm-btn-text {
-  color: #ffffff !important;
-  font-weight: 700 !important;
-  font-size: 13.5px !important;
-  letter-spacing: 0.3px !important;
+  color: #e2e2e8 !important;
+  font-weight: 600 !important;
+  font-size: 12.5px !important;
+  letter-spacing: 0.1px !important;
+}
+
+.superidm-theme-light .superidm-btn-text {
+  color: #0f172a !important;
 }
 
 /* ───── Main Download Clickable Area ───── */
@@ -87,14 +116,18 @@
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  padding: 2px 2px 2px 5px !important;
-  border-left: 1px solid rgba(0, 245, 255, 0.35) !important;
+  padding: 2px 2px 2px 6px !important;
+  border-left: 1px solid #3a494a !important;
   cursor: pointer !important;
-  transition: all 0.15s ease !important;
+  transition: opacity 0.15s ease !important;
+}
+
+.superidm-theme-light .superidm-btn-chevron {
+  border-left-color: #cbd5e1 !important;
 }
 
 .superidm-btn-chevron:hover {
-  filter: brightness(1.4) !important;
+  opacity: 0.8 !important;
 }
 
 /* ───── Dropdown Chevron ───── */
@@ -102,33 +135,46 @@
   width: 12px !important;
   height: 12px !important;
   flex-shrink: 0 !important;
-  stroke: #00f5ff !important;
+  stroke: #b9caca !important;
   transition: transform 0.2s ease !important;
+}
+
+.superidm-theme-light .superidm-chevron-svg {
+  stroke: #475569 !important;
 }
 
 .superidm-menu-open .superidm-chevron-svg {
   transform: rotate(180deg) !important;
+  stroke: #00f5ff !important;
 }
 
-/* ───── Quality Dropdown Menu ───── */
+.superidm-theme-light.superidm-menu-open .superidm-chevron-svg {
+  stroke: #0284c7 !important;
+}
+
+/* ───── Quality Dropdown Menu (Matches Desktop .glass-panel) ───── */
 .superidm-quality-menu {
   position: absolute !important;
-  top: calc(100% + 8px) !important;
+  top: calc(100% + 6px) !important;
   right: 0 !important;
-  width: 250px !important;
-  background: rgba(9, 14, 23, 0.98) !important;
-  backdrop-filter: blur(20px) saturate(180%) !important;
-  -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
-  border: 1.5px solid rgba(0, 245, 255, 0.45) !important;
-  border-radius: 12px !important;
+  width: 246px !important;
+  background: rgba(30, 32, 36, 0.97) !important;
+  backdrop-filter: blur(16px) !important;
+  -webkit-backdrop-filter: blur(16px) !important;
+  border: 1px solid #3a494a !important;
+  border-radius: 8px !important;
   padding: 6px !important;
-  box-shadow: 
-    0 0 14px rgba(0, 245, 255, 0.25),
-    0 16px 40px rgba(0, 0, 0, 0.9) !important;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.65) !important;
   display: none !important;
   z-index: 2147483647 !important;
   overflow: hidden !important;
   transform-origin: top right !important;
+}
+
+.superidm-theme-light .superidm-quality-menu {
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  box-shadow: 0 14px 30px rgba(15, 23, 42, 0.14) !important;
 }
 
 .superidm-quality-menu.superidm-menu-visible {
@@ -141,75 +187,105 @@
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
-  padding: 6px 8px 8px 8px !important;
-  border-bottom: 1px solid rgba(0, 245, 255, 0.15) !important;
+  padding: 5px 8px 7px 8px !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
   margin-bottom: 4px !important;
-  font-size: 11px !important;
-  font-weight: 700 !important;
-  color: #00f5ff !important;
+  font-family: 'JetBrains Mono', Consolas, monospace !important;
+  font-size: 10.5px !important;
+  font-weight: 600 !important;
+  color: #b9caca !important;
   text-transform: uppercase !important;
-  letter-spacing: 0.8px !important;
+  letter-spacing: 0.7px !important;
 }
 
-/* ───── Menu Items ───── */
+.superidm-theme-light .superidm-menu-header {
+  border-bottom-color: #e2e8f0 !important;
+  color: #475569 !important;
+}
+
+/* ───── Menu Items (Matches Desktop .slink) ───── */
 .superidm-menu-item {
   display: flex !important;
   align-items: center !important;
   justify-content: space-between !important;
-  padding: 8px 10px !important;
+  padding: 7px 9px !important;
   font-family: 'Inter', -apple-system, sans-serif !important;
-  font-size: 12.5px !important;
-  font-weight: 600 !important;
-  color: #d1d8e6 !important;
-  border-radius: 6px !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  color: #e2e2e8 !important;
+  border-radius: 4px !important;
+  border-left: 2px solid transparent !important;
   cursor: pointer !important;
-  transition: all 0.15s ease !important;
+  transition: all 0.14s ease !important;
   user-select: none !important;
-  line-height: 1.2 !important;
+  line-height: 1.25 !important;
   margin-bottom: 2px !important;
 }
 
 .superidm-menu-item:hover {
-  background: rgba(0, 245, 255, 0.15) !important;
-  color: #ffffff !important;
-  border-left: 3px solid #00f5ff !important;
-  padding-left: 12px !important;
+  background: #282a2e !important;
+  color: #e9feff !important;
+  border-left-color: #00f5ff !important;
+}
+
+.superidm-theme-light .superidm-menu-item {
+  color: #0f172a !important;
+}
+
+.superidm-theme-light .superidm-menu-item:hover {
+  background: #e0f2fe !important;
+  color: #0284c7 !important;
+  border-left-color: #0284c7 !important;
 }
 
 .superidm-item-tag {
+  font-family: 'JetBrains Mono', Consolas, monospace !important;
   font-size: 10px !important;
-  font-weight: 700 !important;
+  font-weight: 600 !important;
   padding: 2px 6px !important;
   border-radius: 4px !important;
-  background: rgba(0, 245, 255, 0.15) !important;
-  color: #00f5ff !important;
-  border: 1px solid rgba(0, 245, 255, 0.3) !important;
+  background: rgba(0, 245, 255, 0.10) !important;
+  color: #e9feff !important;
+  border: 1px solid rgba(0, 245, 255, 0.28) !important;
 }
 
-/* ───── Toast Notification ───── */
+.superidm-theme-light .superidm-item-tag {
+  background: #e0f2fe !important;
+  color: #0369a1 !important;
+  border-color: #7dd3fc !important;
+}
+
+/* ───── Toast Notification (Matches Desktop Toast Card) ───── */
 #superidm-toast {
   position: fixed !important;
-  bottom: 30px !important;
+  bottom: 26px !important;
   left: 50% !important;
   transform: translateX(-50%) translateY(80px) !important;
   z-index: 2147483647 !important;
   display: flex !important;
   align-items: center !important;
   gap: 8px !important;
-  padding: 10px 20px !important;
+  padding: 9px 16px !important;
   font-family: 'Inter', -apple-system, sans-serif !important;
-  font-size: 13.5px !important;
-  font-weight: 700 !important;
-  color: #ffffff !important;
-  background: #090e17 !important;
-  border: 1.5px solid #00f5ff !important;
-  border-radius: 20px !important;
-  box-shadow: 
-    0 0 12px rgba(0, 245, 255, 0.45),
-    0 8px 28px rgba(0, 0, 0, 0.8) !important;
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: #e2e2e8 !important;
+  background: #1e2024 !important;
+  border: 1px solid #3a494a !important;
+  border-left: 3px solid #00f5ff !important;
+  border-radius: 6px !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55) !important;
   opacity: 0 !important;
   pointer-events: none !important;
   transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+#superidm-toast.superidm-theme-light {
+  color: #0f172a !important;
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  border-left: 3px solid #0284c7 !important;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14) !important;
 }
 
 #superidm-toast.superidm-toast-show {
@@ -218,6 +294,6 @@
 }
 
 @keyframes superidm-popIn {
-  from { opacity: 0; transform: scale(0.94) translateY(-6px); }
+  from { opacity: 0; transform: scale(0.95) translateY(-4px); }
   to   { opacity: 1; transform: scale(1) translateY(0); }
 }

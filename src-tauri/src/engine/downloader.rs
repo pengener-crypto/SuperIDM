@@ -53,6 +53,7 @@ pub struct DownloadManager {
     pub show_notifications: bool,
     pub browser_file_extensions: String,
     pub browser_excluded_domains: String,
+    pub ui_theme: String,
     pub browser_rules_updated_at: i64,
     /// Queue of download requests received from the browser extension via RPC.
     pub pending_rpc_downloads: Vec<crate::engine::rpc::RpcDownloadRequest>,
@@ -90,6 +91,7 @@ impl DownloadManager {
             show_notifications: true,
             browser_file_extensions: String::new(),
             browser_excluded_domains: String::new(),
+            ui_theme: "dark".to_string(),
             browser_rules_updated_at: 0,
             pending_rpc_downloads: Vec::new(),
         }

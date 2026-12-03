@@ -13,7 +13,8 @@ const DEFAULT_SETTINGS = {
   sniffMedia: true,
   minFileSizeMB: 1,
   fileExtensions: '3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 DEB DMG DOCX EXE FLAC FLV GZ ISO LZH M4A M4V MKV MOV MP3 MP4 MPG MSI OGG PDF PPTX RAR RPM TAR TORRENT WAV WMA WMV XAPK XLSX ZIP',
-  excludedDomains: ''
+  excludedDomains: '',
+  theme: 'dark'
 };
 
 // ───── State ─────
@@ -270,6 +271,7 @@ async function pushRulesToDesktop() {
     body: JSON.stringify({
       file_extensions: settings.fileExtensions || '',
       excluded_domains: settings.excludedDomains || '',
+      theme: settings.theme === 'light' ? 'light' : 'dark',
       updated_at: lastDesktopRulesTs
     })
   }, 2500);
@@ -317,11 +319,18 @@ async function syncDesktopBrowserRules(force = false) {
       if (typeof json.excluded_domains === 'string') {
         settings.excludedDomains = json.excluded_domains.trim();
       }
+      if (json.theme === 'dark' || json.theme === 'light') {
+        settings.theme = json.theme;
+      }
       saveSettings();
       broadcastSettingsUpdate();
     } else if (lastDesktopRulesTs > 0 && lastDesktopRulesTs > remoteTs) {
       // Push offline Popup edits up to Desktop once reconnected
       pushRulesToDesktop().catch(() => { });
+    } else if (remoteTs === 0 && (json.theme === 'dark' || json.theme === 'light') && json.theme !== settings.theme) {
+      settings.theme = json.theme;
+      saveSettings();
+      broadcastSettingsUpdate();
     }
   } catch (e) { /* desktop app offline or older version without /api/rules */ }
 }
@@ -1107,9 +1116,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       try { await authInitPromise; } catch (e) { }
       if (wsConnected && !msg.force) {
+        if (msg.syncRules) {
+          await syncDesktopBrowserRules(true);
+        }
         sendResponse({ connected: true, settings });
       } else {
         const connected = await refreshConnectionState();
+        if (connected && msg.syncRules) {
+          await syncDesktopBrowserRules(true);
+        }
         sendResponse({ connected, settings });
       }
     })();
@@ -1123,7 +1138,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (msg.settings) {
         if (msg.rulesEdited ||
           (msg.settings.fileExtensions !== undefined && msg.settings.fileExtensions !== settings.fileExtensions) ||
-          (msg.settings.excludedDomains !== undefined && msg.settings.excludedDomains !== settings.excludedDomains)) {
+          (msg.settings.excludedDomains !== undefined && msg.settings.excludedDomains !== settings.excludedDomains) ||
+          (msg.settings.theme !== undefined && msg.settings.theme !== settings.theme)) {
           rulesChanged = true;
           lastDesktopRulesTs = Math.max(lastDesktopRulesTs + 1, Date.now());
         }

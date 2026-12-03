@@ -3033,37 +3033,49 @@ pub fn set_show_notifications(state: State<'_, AppState>, enabled: bool) -> bool
     enabled
 }
 
-/// Store desktop-configured browser extension capture rules so the extension can sync them via RPC.
+/// Store desktop-configured browser extension capture rules & active UI theme so the extension can sync them via RPC.
 #[tauri::command]
 pub fn set_browser_rules(
     state: State<'_, AppState>,
     file_extensions: Option<String>,
     excluded_domains: Option<String>,
+    theme: Option<String>,
     updated_at: Option<i64>,
     #[allow(non_snake_case)] fileExtensions: Option<String>,
     #[allow(non_snake_case)] excludedDomains: Option<String>,
     #[allow(non_snake_case)] updatedAt: Option<i64>,
 ) -> i64 {
-    let exts = file_extensions.or(fileExtensions).unwrap_or_default().trim().to_string();
-    let excl = excluded_domains.or(excludedDomains).unwrap_or_default().trim().to_string();
+    let exts_opt = file_extensions.or(fileExtensions).map(|s| s.trim().to_string());
+    let excl_opt = excluded_domains.or(excludedDomains).map(|s| s.trim().to_string());
+    let theme_opt = theme
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s == "dark" || s == "light");
     let ts = updated_at
         .or(updatedAt)
         .filter(|v| *v > 0)
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let mut mgr = state.manager.write();
-    mgr.browser_file_extensions = exts;
-    mgr.browser_excluded_domains = excl;
+    if let Some(exts) = exts_opt {
+        mgr.browser_file_extensions = exts;
+    }
+    if let Some(excl) = excl_opt {
+        mgr.browser_excluded_domains = excl;
+    }
+    if let Some(th) = theme_opt {
+        mgr.ui_theme = th;
+    }
     mgr.browser_rules_updated_at = ts;
     ts
 }
 
-/// Read the latest browser capture rules (including updates pushed from the extension Popup via POST /api/rules).
+/// Read the latest browser capture rules & UI theme (including updates pushed from the extension Popup via POST /api/rules).
 #[tauri::command]
 pub fn get_browser_rules(state: State<'_, AppState>) -> serde_json::Value {
     let mgr = state.manager.read();
     serde_json::json!({
         "file_extensions": mgr.browser_file_extensions,
         "excluded_domains": mgr.browser_excluded_domains,
+        "theme": mgr.ui_theme,
         "updated_at": mgr.browser_rules_updated_at,
     })
 }

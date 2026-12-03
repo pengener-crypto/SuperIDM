@@ -12,7 +12,8 @@
   let extSettings = {
     interceptClicks: true,
     fileExtensions: '3GP 7Z AAC ACE AIF ARJ ASF AVI BIN BZ2 DEB DMG DOCX EXE FLAC FLV GZ ISO LZH M4A M4V MKV MOV MP3 MP4 MPG MSI OGG PDF PPTX RAR RPM TAR TORRENT WAV WMA WMV XAPK XLSX ZIP',
-    excludedDomains: ''
+    excludedDomains: '',
+    theme: 'dark'
   };
 
   // Helper: check whether a given host or current page host is in user's excluded domains list
@@ -46,11 +47,13 @@
     return showGrabber && appConnected && !isCurrentPageExcluded();
   }
 
-  // Helper: update all badge visibility based on current state
+  // Helper: update all badge visibility & unified Dark/Light theme based on current state
   function updateAllBadgeVisibility() {
     const show = shouldShowBadges();
+    const isLight = extSettings.theme === 'light';
     document.querySelectorAll('.' + BADGE_CLASS).forEach(b => {
       b.classList.toggle('superidm-hidden', !show);
+      b.classList.toggle('superidm-theme-light', isLight);
       b.style.display = show ? '' : 'none';
       if (!show) {
         b.classList.remove('superidm-menu-open');
@@ -58,6 +61,8 @@
         if (m) m.classList.remove('superidm-menu-visible');
       }
     });
+    const toast = document.getElementById('superidm-toast');
+    if (toast) toast.classList.toggle('superidm-theme-light', isLight);
   }
 
   // Listen for messages from background script
@@ -90,7 +95,9 @@
           }
         } else {
           const isConn = !!resp.connected;
-          if (appConnected !== isConn) {
+          const prevTheme = extSettings.theme;
+          if (resp.settings) Object.assign(extSettings, resp.settings);
+          if (appConnected !== isConn || prevTheme !== extSettings.theme) {
             appConnected = isConn;
             updateAllBadgeVisibility();
           }
@@ -679,6 +686,7 @@
     const span = document.createElement('span');
     span.textContent = ' ' + msg;
     toast.appendChild(span);
+    toast.classList.toggle('superidm-theme-light', extSettings.theme === 'light');
     toast.classList.add('superidm-toast-show');
     setTimeout(() => toast.classList.remove('superidm-toast-show'), 3500);
   }
@@ -731,7 +739,7 @@
     // Create badge
     const badge = document.createElement('div');
     const visible = shouldShowBadges();
-    badge.className = BADGE_CLASS + (isAudio ? ' superidm-audio-badge' : '') + (visible ? '' : ' superidm-hidden');
+    badge.className = BADGE_CLASS + (isAudio ? ' superidm-audio-badge' : '') + (visible ? '' : ' superidm-hidden') + (extSettings.theme === 'light' ? ' superidm-theme-light' : '');
     const { mainBtn, chevBtn } = createBadgeContent(isAudio);
     badge.appendChild(mainBtn);
     badge.appendChild(chevBtn);
@@ -874,8 +882,8 @@
 
         const visible = shouldShowBadges();
         const badge = document.createElement('div');
-        badge.className = BADGE_CLASS + ' superidm-yt-badge' + (visible ? '' : ' superidm-hidden');
-        const { mainBtn, chevBtn } = createBadgeContent(false, 'Download');
+        badge.className = BADGE_CLASS + ' superidm-yt-badge' + (visible ? '' : ' superidm-hidden') + (extSettings.theme === 'light' ? ' superidm-theme-light' : '');
+        const { mainBtn, chevBtn } = createBadgeContent(false);
         badge.appendChild(mainBtn);
         badge.appendChild(chevBtn);
         badge.style.display = visible ? '' : 'none';
