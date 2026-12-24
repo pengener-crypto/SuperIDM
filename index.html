@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Super Download Manager — Fast Windows Download Accelerator | Kutha SoftWorks</title>
+  <meta name="description" content="Super Download Manager by Kutha SoftWorks — 32-thread Windows download accelerator, 4K video stream interceptor, and zero-telemetry companion extensions for Chrome, Edge, and Firefox.">
+  <style>
+    :root {
+      --bg: #111317;
+      --surface: #1a1c20;
+      --card: #1e2024;
+      --border: #3a494a;
+      --text: #e2e2e8;
+      --muted: #b9caca;
+      --accent: #00f5ff;
+      --accent-hover: #63f7ff;
+      --on-accent: #003739;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f1f5f9;
+        --surface: #ffffff;
+        --card: #ffffff;
+        --border: #e2e8f0;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #0284c7;
+        --accent-hover: #0369a1;
+        --on-accent: #ffffff;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 36px 18px;
+    }
+    .wrap {
+      max-width: 920px;
+      margin: 0 auto;
+    }
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 40px 32px;
+      text-align: center;
+      margin-bottom: 24px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      text-transform: uppercase;
+      margin-bottom: 14px;
+    }
+    h1 {
+      font-size: clamp(1.8rem, 3.8vw, 2.5rem);
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      margin-bottom: 12px;
+    }
+    .subtitle {
+      color: var(--muted);
+      max-width: 660px;
+      margin: 0 auto 26px;
+      font-size: 1.02rem;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 11px 20px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 14px;
+      text-decoration: none;
+      transition: transform 0.12s ease, opacity 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); opacity: 0.94; }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--on-accent);
+    }
+    .btn-secondary {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .card h2 {
+      font-size: 1.05rem;
+      margin-bottom: 8px;
+    }
+    .card p {
+      color: var(--muted);
+      font-size: 0.93rem;
+    }
+    .links-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .store-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .store-links a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.94rem;
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .store-links a:hover { border-color: var(--accent); }
+    footer {
+      margin-top: 26px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    footer a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="hero">
+      <span class="badge">Kutha SoftWorks &bull; Windows 10 / 11</span>
+      <h1>Super Download Manager</h1>
+      <p class="subtitle">
+        High-speed 32-thread Windows download accelerator and 9-language browser companion for instant file and 4K video capture — 100% local privacy with zero telemetry.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://apps.microsoft.com/detail/XP8M52XFHFS9Z2" target="_blank" rel="noopener">Get on Microsoft Store</a>
+        <a class="btn btn-secondary" href="https://github.com/pengener-crypto/SuperIDM/releases/latest" target="_blank" rel="noopener">Direct Windows Releases</a>
+        <a class="btn btn-secondary" href="privacy.html">Privacy Policy</a>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h2>32-Thread Acceleration</h2>
+        <p>Splits HTTP/HTTPS downloads into concurrent byte ranges with bit-accurate pause, resume, and recovery.</p>
+      </div>
+      <div class="card">
+        <h2>Browser Video Capture</h2>
+        <p>Automatically detects MP4, HLS, and DASH streams and pairs securely with your desktop engine over local loopback (127.0.0.1).</p>
+      </div>
+      <div class="card">
+        <h2>100% Local Privacy</h2>
+        <p>No accounts, no ads, and zero telemetry. All download records and preferences remain strictly on your device.</p>
+      </div>
+    </section>
+
+    <section class="links-box">
+      <strong>Official Browser Extensions:</strong>
+      <div class="store-links">
+        <a href="https://chromewebstore.google.com/detail/superidm-%E2%80%94-download-accel/hacedobdgfgjhfoldlhiaddmlndkofdo" target="_blank" rel="noopener">Chrome Web Store</a>
+        <a href="https://microsoftedge.microsoft.com/addons/detail/superidm-%E2%80%94-download-accel/kajmocggiabnnpepieigndpjefjbnjem" target="_blank" rel="noopener">Edge Add-ons</a>
+        <a href="https://addons.mozilla.org/en-US/firefox/addon/superidm-download-accelerator/" target="_blank" rel="noopener">Firefox Add-ons</a>
+      </div>
+    </section>
+
+    <footer>
+      <p>&copy; 2026 Kutha SoftWorks. All rights reserved. &bull; <a href="privacy.html">Privacy Policy &amp; Legal Terms</a> &bull; <a href="mailto:support@kuthasoftworks.com">support@kuthasoftworks.com</a></p>
+    </footer>
+  </main>
+</body>
+</html>
